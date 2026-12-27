@@ -1,0 +1,261 @@
+/* The .inc files are selected from the pinned, staged sources in build_loader.py.
+ * Run native C on a development machine. No firmware calls or kernel execution. */
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define LOADER_UMI 1
+#define PAGE_SIZE_MAX 0x4000ULL
+#define PAYLOAD_BASE 0xf0000000ULL
+#define PAYLOAD_MAX_SIZE 0x04000000ULL
+#define PAYLOAD_MAGIC 0x50554e58u
+#define print(...) ((void)0)
+#include "abi.inc"
+#include "strings.inc"
+#include "dt.inc"
+
+#define boot_video target_video
+#define boot_args target_args
+#include "target.inc"
+#undef boot_video
+#undef boot_args
+#define MATCH(field) _Static_assert(offsetof(struct boot_args, field) == \
+    offsetof(struct target_args, field), #field)
+MATCH(revision); MATCH(version); MATCH(virtBase); MATCH(physBase); MATCH(memSize);
+MATCH(topOfKernelData); MATCH(video); MATCH(machineType); MATCH(deviceTreeP);
+MATCH(deviceTreeLength); MATCH(commandLine); MATCH(bootFlags); MATCH(memSizeActual);
+_Static_assert(sizeof(struct boot_args) == sizeof(struct target_args), "ABI mismatch");
+
+static _Alignas(16) uint8_t input[128 * 1024];
+#undef PAYLOAD_BASE
+#define PAYLOAD_BASE ((uintptr_t)input)
+#include "payload.inc"
+
+static void start(void)
+{
+    memset(input, 0, sizeof(input));
+    struct payload_header *h = (void *)input;
+    h->magic = PAYLOAD_MAGIC;
+    h->size = sizeof(struct payload_entry); /* include the empty terminator */
+}
+
+static void add(const char *name, const char *bytes, uint32_t size)
+{
+    struct payload_header *h = (void *)input;
+    struct payload_entry *e = (void *)(input + sizeof(*h) + h->size - sizeof(*e));
+    h->size += sizeof(*e) + ((size+15) & ~15u);
+    assert(sizeof(*h) + h->size <= sizeof(input) && strlen(name) < sizeof(e->name));
+    strcpy(e->name, name);
+    e->size = size;
+    memcpy(e+1, bytes, size);
+}
+
+static uint64_t initial(void)
+{
+    struct payload_info pi;
+#include "initial.inc"
+    return 0;
+}
+
+static uint64_t umi_menu_run_deadline, reboot_after_kernel_deadline;
+static const struct board { const char *name; } platform_umi = {"umi"};
+static const struct board *PLAT = &platform_umi;
+static int attempts;
+static int run_kernel(int have_checkpoint, uint64_t checkpoint)
+{
+    (void)checkpoint;
+    ++attempts;
+    struct payload_info pi;
+#include "accept.inc"
+    /* The simulation ends before inspecting a real Mach-O image. */
+    assert(umi_menu_run_deadline);
+    return 1;
+}
+
+#include "keys.inc"
+static int screen_quiet;
+static unsigned pressed;
+static const char *result;
+static uint64_t ticks = 100;
+#define CNTVCT_EL0 ticks
+#define CNTFRQ_EL0 1000ULL
+#define READ_SYSREG(r) (r)
+#define set_result(label, a, b) (result = (label))
+static void flush_log(void) {}
+static void umi_menu_draw(void) {}
+static unsigned umi_menu_pon_apid(void) { return 1; }
+static int umi_menu_buttons(unsigned *keys) { *keys = pressed; return 1; }
+#include "picker.inc"
+
+static void stable(unsigned keys)
+{
+    pressed = keys;
+    umi_menu_poll();
+    umi_menu_poll();
+}
+
+static void test_menu(void)
+{
+    const char line[] = "-v bootcpu=7 cpus=1";
+    start();
+    add("usb", "1", 2);
+    add("umi-ram-menu", "1", 2);
+    assert(initial() == 0);
+    add("kernel", "stub", 4);
+    assert(initial() != 0);
+    start();
+    add("kernel", "stub", 4);
+    add("cmdline", line, sizeof(line));
+    umi_menu.deadline = 100;
+    umi_menu.ios = 1;
+    umi_menu_poll();
+    assert(attempts == 0 && !strcmp(result, "menu-android-timeout"));
+    assert(reboot_after_kernel_deadline == 8100);
+
+    umi_menu_select(0, 1);
+    assert(attempts == 0 && !strcmp(result, "menu-android-selected"));
+    umi_menu_select(1, 1);
+    assert(attempts == 1 && !strcmp(result, "menu-ios-refused"));
+    assert(umi_menu_run_deadline == 0 && reboot_after_kernel_deadline == 8100);
+
+    add("umi26-abi", "umi:1024", 8);
+    assert(!run_kernel(0, 0)); /* no supervised deadline */
+    memset(&umi_menu, 0, sizeof(umi_menu));
+    umi_menu.deadline = 2000;
+    stable(UMI_PON_POWER);
+    stable(0); /* held key at startup cannot select an OS */
+    assert(!umi_menu.ios && umi_menu.deadline == 2000);
+    stable(UMI_PON_VOLUME_DOWN);
+    stable(0);
+    assert(umi_menu.ios == 1);
+    stable(UMI_PON_POWER);
+    pressed = 0;
+    umi_menu_poll();
+    umi_menu_poll();
+    assert(!strcmp(result, "menu-ios-running") && attempts == 3);
+    assert(!umi_menu_run_deadline && !umi_menu.deadline);
+    add("umi26-abi", "umi:1024", 8);
+    umi_menu_select(1, 1);
+    assert(!strcmp(result, "menu-ios-refused"));
+    struct payload_info pi;
+    start();
+    add("cmdline", "bad", 3);
+    assert(!parse_payload(&pi, 0));
+    start();
+    add("umi26-abi", "umi:0608", 8);
+    assert(!parse_payload(&pi, 0));
+    start();
+    add("umi-ufs-driver", "x", 1);
+    assert(!parse_payload(&pi, 0));
+    start();
+    add("kernel", "stub", 4);
+    ((struct payload_header *)(void *)input)->size -= 1;
+    assert(!parse_payload(&pi, 0));
+}
+
+static void test_dt(void)
+{
+    _Alignas(8) uint8_t buf[256] = {0};
+    struct dt_writer w = {.base = buf, .cur = buf, .end = buf + sizeof(buf)};
+    const struct board *plat = &platform_umi;
+    dt_begin(&w, "chosen");
+#include "publish.inc"
+    dt_end(&w);
+    assert(!w.overflow && !w.depth && w.cur == buf + 132);
+    /* Node header (8), name property (36 + 8), two board properties (36 + 4 each). */
+    assert(!memcmp(buf+52, "hakios-board", 13) && !memcmp(buf+88, "umi", 4));
+    assert(!memcmp(buf+92, "darwin-board", 13) && !memcmp(buf+128, "umi", 4));
+    w.cur = buf;
+    w.end = buf + 131;
+    dt_begin(&w, "chosen");
+#include "publish.inc"
+    dt_end(&w);
+    assert(w.overflow);
+}
+
+static void test_bounds(void)
+{
+    const uint64_t fb = UMI26_DISPLAY_BASE, bytes = 1080ULL * 2340 * 4;
+    assert(umi26_display_ok(fb, bytes, 1080, 2340, 1080, 1));
+    assert(umi26_display_ok(fb, 1088ULL*2340*4, 1080, 2340, 1088, 0));
+    assert(!umi26_display_ok(fb, bytes-1, 1080, 2340, 1080, 1));
+    assert(!umi26_display_ok(fb, bytes, 1080, 2400, 1080, 1));
+    assert(!umi26_display_ok(fb, bytes, 1080, 2340, 1079, 1));
+    assert(!umi26_display_ok(fb, bytes, 1080, 2340, 1080, 3));
+    assert(!umi26_display_ok(fb, UINT64_MAX, 1080, 2340, UINT32_MAX, 0));
+    assert(!umi26_display_ok(fb+UMI26_DISPLAY_BYTES-4, bytes, 1080, 2340, 1080, 1));
+    const uint64_t base = 0x100000000ULL, size = 0x80000000ULL;
+    uint64_t end = base + size - UMI26_LOG_BYTES - 0x4000000ULL;
+    assert(umi26_window_ok(base, size, end));
+    assert(!umi26_window_ok(base, size, end+1));
+    assert(!umi26_window_ok(UINT64_MAX-4, size, UINT64_MAX));
+    assert(!umi26_window_ok(0xb0000000, size, 0xc0000000));
+    assert(!umi26_window_ok(0x90000000, 0x20000000, 0x95000000));
+    assert(umi26_cmdline_fits(1020, "abc") && !umi26_cmdline_fits(1020, "abcd"));
+    assert(!umi26_args_ok("bootcpu=7 cpus=1 ufs_write=1"));
+    assert(!umi26_args_ok("bootcpu=7 cpus=1 cpus=1"));
+    assert(!umi26_args_ok("bootcpu=0 cpus=1"));
+    assert(!umi26_args_ok("bootcpu=7 cpus=1x"));
+}
+
+static void test_preview(void)
+{
+    int before = attempts;
+    start();
+    add("umi-ram-menu", "0", 2);
+    assert(initial() != 0);
+    start();
+    add("umi-ram-menu", "1", 2);
+    assert(initial() == 0);
+    add("umi-ram-menu", "1", 2);
+    assert(initial() != 0);
+    umi26_preview = 1;
+    umi_menu_open();
+    assert(umi_menu.deadline == 90100 && umi26_preview_waiting());
+    stable(0);
+    stable(UMI_PON_VOLUME_DOWN);
+    stable(0);
+    stable(UMI_PON_POWER);
+    stable(0);
+    assert(!strcmp(result, "menu-preview-no-kernel") && !screen_quiet);
+    ticks = 8099;
+    assert(umi26_preview_waiting());
+    ticks = 8100;
+    assert(!umi26_preview_waiting());
+    umi_menu_open();
+    umi_menu.ios = 1;
+    ticks += 90000;
+    assert(umi26_preview_waiting() && !strcmp(result, "menu-android-timeout"));
+    ticks += 8000;
+    assert(!umi26_preview_waiting() && attempts == before);
+}
+
+static void test_packed(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    memset(input, 0, sizeof(input));
+    size_t n = fread(input, 1, sizeof(input), f);
+    assert(!ferror(f) && feof(f));
+    fclose(f);
+    const struct payload_header *h = (const void *)input;
+    assert(n >= sizeof(*h) && h->size == n - sizeof(*h));
+    assert(initial() == 0);
+    struct payload_info pi;
+    assert(parse_payload(&pi, 0) && !pi.usb_mode && pi.ram_menu);
+    printf("PASS: loader accepts %zu-byte packed menu\n", n);
+}
+
+int main(int argc, char **argv)
+{
+    test_bounds();
+    test_dt();
+    test_menu();
+    test_preview();
+    if (argc == 2) test_packed(argv[1]);
+    printf("PASS: %zu-byte ABI, %zu-byte line, board properties, display, RAM, menu and rejection paths\n",
+           sizeof(struct boot_args), sizeof(((struct boot_args *)0)->commandLine));
+    return 0;
+}
