@@ -38,7 +38,8 @@ def stage(umi, darwin, tmp):
         (tmp / name).write_bytes(pinned(src / name))
     subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
-    (tmp / "umi26.h").write_bytes((ROOT / "loader/umi26.h").read_bytes())
+    for name in ("umi26.h", "umi26_draw.h"):
+        (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
 
 
 def between(text, left, right):
@@ -83,7 +84,7 @@ def verify_efi(data):
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
-                 b"unavailable - menu test\0"):
+                 b"MI 10   RAM TEST 02\0", b"NOT INSTALLED\0"):
         if word not in data:
             raise ValueError(f"missing expected loader string: {word!r}")
 

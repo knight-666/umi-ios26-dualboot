@@ -158,21 +158,26 @@
 -	print("   %s Android\n   %s iOS (RAM)\n", umi_menu.ios ? " " : ">", umi_menu.ios ? ">" : " ");
 +	print("   %s Android\n   %s iOS (%s)\n", umi_menu.ios ? " " : ">", umi_menu.ios ? ">" : " ",
 +	      umi26_preview ? "unavailable - menu test" : "RAM");
-@@ -102 +105 @@
--	screen_quiet = 1;
-+	screen_quiet = !umi26_preview;
-@@ -104 +107,4 @@
+@@ -91 +94 @@
+-	screen_quiet = 0;
++	screen_quiet = umi26_preview;
+@@ -101,0 +105 @@
++	if (umi26_preview) umi_menu.ios = ios;
+@@ -104 +108,4 @@
 -	if (ios) {
 +	if (ios && umi26_preview) {
 +		print("Menu test only. No iOS kernel loaded.\n");
 +		set_result("menu-preview-no-kernel", 0, 0);
 +	} else if (ios) {
-@@ -152,0 +159,8 @@
+@@ -152,0 +160,11 @@
++
++#include "umi26_draw.h"
 +
 +/* No USB stack is needed to test the display, physical keys and timer. */
 +static int
 +umi26_preview_waiting(void)
 +{
 +	if (umi_menu.deadline) umi_menu_poll();
++	umi26_paint_tick();
 +	return umi_menu.deadline || READ_SYSREG(CNTVCT_EL0) < reboot_after_kernel_deadline;
 +}

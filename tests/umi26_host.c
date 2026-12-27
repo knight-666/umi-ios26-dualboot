@@ -87,6 +87,18 @@ static void flush_log(void) {}
 static void umi_menu_draw(void) {}
 static unsigned umi_menu_pon_apid(void) { return 1; }
 static int umi_menu_buttons(unsigned *keys) { *keys = pressed; return 1; }
+enum { PITCH = 1088, HEIGHT = 2340 };
+static uint32_t pixels[HEIGHT][PITCH];
+static struct { uint64_t base; uint32_t width, height, stride; } SCREEN;
+static struct info { unsigned pixel_format; } info = {1};
+static struct mode { struct info *info; } mode = {&info};
+static struct gop { struct mode *mode; } gop = {&mode}, *GOP = &gop;
+static unsigned draws;
+static void clean_dcache(uint64_t start, uint64_t end)
+{
+    assert(start >= SCREEN.base && start < end && end <= SCREEN.base + sizeof(pixels));
+    ++draws;
+}
 #include "picker.inc"
 
 static void stable(unsigned keys)
@@ -202,6 +214,11 @@ static void test_bounds(void)
 
 static void test_preview(void)
 {
+    SCREEN.base = (uintptr_t)pixels;
+    SCREEN.width = 1080;
+    SCREEN.height = HEIGHT;
+    SCREEN.stride = PITCH * 4;
+    memset(pixels, 0xa5, sizeof(pixels));
     int before = attempts;
     start();
     add("umi-ram-menu", "0", 2);
@@ -214,15 +231,22 @@ static void test_preview(void)
     umi26_preview = 1;
     umi_menu_open();
     assert(umi_menu.deadline == 90100 && umi26_preview_waiting());
+    assert(draws == 1 && pixels[800][100] == 0x77edc5 && pixels[1060][100] == 0x1a2937);
+    assert(umi26_preview_waiting() && draws == 1);
+    assert(pixels[1960][987] == 0x77edc5);
+    ticks += 1000;
+    assert(umi26_preview_waiting() && draws == 2 && pixels[1960][987] == 0x1a2937);
     stable(0);
     stable(UMI_PON_VOLUME_DOWN);
     stable(0);
+    assert(umi26_preview_waiting() && pixels[1060][100] == 0x77edc5);
     stable(UMI_PON_POWER);
     stable(0);
-    assert(!strcmp(result, "menu-preview-no-kernel") && !screen_quiet);
-    ticks = 8099;
+    assert(!strcmp(result, "menu-preview-no-kernel") && screen_quiet);
+    assert(umi26_preview_waiting() && pixels[800][100] == 0x77edc5);
+    ticks = 9099;
     assert(umi26_preview_waiting());
-    ticks = 8100;
+    ticks = 9100;
     assert(!umi26_preview_waiting());
     umi_menu_open();
     umi_menu.ios = 1;
@@ -230,6 +254,13 @@ static void test_preview(void)
     assert(umi26_preview_waiting() && !strcmp(result, "menu-android-timeout"));
     ticks += 8000;
     assert(!umi26_preview_waiting() && attempts == before);
+    assert(!umi_menu.ios && pixels[1960][92] == 0x1a2937);
+    info.pixel_format = 0;
+    umi26_rect(0, 0, 1, 1, 0x123456);
+    assert(pixels[0][0] == 0x563412);
+    for (unsigned y = 0; y < HEIGHT; ++y)
+        for (unsigned x = SCREEN.width; x < PITCH; ++x)
+            assert(pixels[y][x] == 0xa5a5a5a5);
 }
 
 static void test_packed(const char *path)

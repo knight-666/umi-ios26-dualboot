@@ -14,7 +14,7 @@ def synthetic_efi():
     struct.pack_into("<H", buf, 88, 0x20B)
     struct.pack_into("<H", buf, 156, 10)
     return bytes(buf) + (b"darwin-board\0hakios-board\0umi26-abi\0UMI26: RAM menu\0"
-                         b"unavailable - menu test\0")
+                         b"MI 10   RAM TEST 02\0NOT INSTALLED\0")
 
 
 class MenuTests(unittest.TestCase):
