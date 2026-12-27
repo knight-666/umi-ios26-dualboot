@@ -33,6 +33,18 @@ python tools/audit.py size 4629692416
 
 第二行使用至尊版作者记录的系统卷字节数。结果会显示该大小超过单次 USB 传输上限 334,725,121 字节，同时落在旧菜单接受的大小区间内。两项检查独立，均不能证明系统可以启动。要比较源码，请看[四个参考版本和复核方法](docs/porting.md)。
 
+## 只读检查安卓手机
+
+手机在 Android 中正常开机、已授权这台电脑使用 ADB 时，可以在电脑上执行以下命令。
+
+```sh
+python tools/probe_android.py
+```
+
+如果 ADB 不在搜索路径中，用 `--adb` 指定 Android SDK 中的 adb 路径。脚本只查询一台 USB 手机的机型、系统版本、屏幕尺寸、启动状态和几个分区链接。它不会请求 root、重启、读取用户文件或刷写分区。输出只显示在本地，请先检查内容再决定是否分享。
+
+注意 [umi 旧版存储工具的机型假设](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/tools/darwin-write.py#L16-L24)。如果 `reference_conflicts` 包含 `reference_darwin_node_is_android_userdata`，说明参考工程里的存储编号在当前手机上指向安卓用户数据。即使冲突列表为空，也没有检查原始分区表、启动镜像和恢复能力，不能据此决定刷机。
+
 ## 在电脑上检查板级配置
 
 这里的 `board.dts` 和 `soc.dtsi` 采用 HakiOS 的设备描述格式，不能当作 Android 设备树刷入手机。使用上游 [darwin 分支的指定提交](https://github.com/oosexgang/hakios-xnu-kernel/tree/f52ccab49d3ac6e22d2eed7f984e6f76984ef154)，在本仓库根目录运行下列命令。假设上游目录为同级的 `hakios-xnu-kernel`。
