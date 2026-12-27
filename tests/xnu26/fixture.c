@@ -1,0 +1,66 @@
+/* Write the same UMI /chosen properties and boot-argument fields as the
+ * patched loader into a synthetic RAM page. No phone addresses are accessed. */
+#include "abi.inc"
+#include "umi_platform.inc"
+#define str_len strlen
+#include "dt.inc"
+#include "dt_int.inc"
+#define print(...) ((void)0)
+#define PSCI_NOT_SUPPORTED (-1)
+#define psci_call(...) (__builtin_trap(), -1)
+static _Alignas(16384) uint8_t argument_page[16384];
+static _Alignas(8) uint8_t tree[4096];
+
+void *make_fixture(unsigned test)
+{
+    struct boot_args *ba = (void *)argument_page;
+    struct platform instance = platform_umi;
+    if (test == 15) instance.gic_redist += 0x10000;
+    const struct platform *plat = &instance;
+    const uint64_t phys_base = 0x100000000ULL, win_size = 0x80000000;
+    const uint64_t top = phys_base + 0x4000000;
+    const struct { uint64_t base, width, height, stride; } SCREEN = {
+        plat->fb_base, 1080, 2340, test == 1 ? 1088 * 4 : 1080 * 4
+    };
+#include "fill.inc"
+    const char line[] = "debug=0x8 bootcpu=7 cpus=1";
+    memcpy(ba->commandLine, line, sizeof(line));
+    struct dt_writer w = {.base = tree, .cur = tree, .end = tree + sizeof(tree)};
+    dt_begin(&w, "device-tree");
+    dt_begin(&w, "chosen");
+    dt_prop_u64(&w, "dram-base", phys_base);
+    dt_prop_u64(&w, "dram-size", test == 6 ? win_size - 1 : win_size);
+    if (test == 3) dt_prop_str(&w, "hakios-board", "umi");
+    else if (test == 4) {
+        dt_prop_str(&w, "hakios-board", "umi");
+        dt_prop_str(&w, "darwin-board", "cas");
+    } else {
+#include "publish.inc"
+    }
+    dt_prop_str(&w, "psci-method", (plat->psci_hvc || test == 5) ? "hvc" : "smc");
+    dt_end(&w);
+    const int more_cores = 1; /* upstream flag is set by any cpus=, even cpus=1 */
+    const uint64_t umi_menu_run_deadline = 1, this_mpidr = 0;
+    const uint64_t kernel_mpidr = (uint64_t)(test == 13 ? 6 : 7) << plat->core_shift;
+    /* From the matching stock Kona DTBs. The loader reads CNTFRQ_EL0 live. */
+    const uint64_t cntfrq = test == 16 ? 0 : (test == 18 ? 24000000 : 19200000);
+    uint64_t ranges[3] = {0, plat->io_base, plat->io_size};
+    if (test == 17) ranges[1] += 16;
+#include "cores.inc"
+    if (test == 14) cpu_mpidr[cpu_count++] = 0x600;
+#include "cpu_nodes.inc"
+#include "gic.inc"
+    dt_end(&w);
+    dt_end(&w);
+    if (w.depth || w.overflow) __builtin_trap();
+    ba->deviceTreeP = (uintptr_t)tree;
+    ba->deviceTreeLength = w.cur - tree;
+    if (test == 2) ba->version = 1;
+    if (test == 7) ba->video.v_rowBytes = 1024;
+    if (test == 8) ba->commandLine[sizeof(line)-2] = '4';
+    if (test == 9) ba->memSizeActual = 0;
+    if (test == 10) memset(ba->commandLine, 'x', sizeof(ba->commandLine));
+    if (test == 11) ba->video.v_baseAddr = 0x9e3ffffc;
+    if (test == 12) ba->commandLine[0] = 0;
+    return ba;
+}

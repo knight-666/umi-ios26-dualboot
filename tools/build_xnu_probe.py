@@ -1,0 +1,102 @@
+"""Cross-compile a local ARM64 component test against Apple's XNU 12377.121.6."""
+import argparse
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+if __package__:
+    from .build_loader import ROOT, between
+    from .check_board import prepare
+else:
+    from build_loader import ROOT, between
+    from check_board import prepare
+
+INPUTS = {
+    "pexpert/gen/device_tree.c": "8dccf6192ddaf4c77e504912a44883447a2eae23e3c7f149e0b0997042903614",
+    "pexpert/gen/bootargs.c": "d1e3aba9f4e36ae257b1c034be43aa7b0f5d132be9b10ea615c59b25fde47abf",
+    "pexpert/arm/pe_bootargs.c": "2631e83be9a7b655ecc7bcaffc2912bc0388eb30925fedee98991546a8bb92d7",
+    "pexpert/pexpert/device_tree.h": "4778156e16addc5cd631be849e6cb72c2eed7c6de6346e3638e5e5756a31e37c",
+    "pexpert/pexpert/arm64/boot.h": "479a74f100116358a0e425d8deefc62c5bcbee72e49e69721c9e2d9c53465cd3",
+}
+TESTS = ROOT / "tests/xnu26"
+OUT = ROOT / "out/xnu26-probe"
+
+
+def setup(xnu, tmp):
+    # Build from LF-normalized copies. Never edit the XNU checkout.
+    for name, digest in INPUTS.items():
+        data = (xnu / name).read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"expected xnu-12377.121.6: {name}")
+        path = tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    # Use the actual XNU device-tree and ARM64 boot headers. Other kernel
+    # dependencies are represented by the freestanding test declarations.
+    includes = tmp / "test-include"
+    for name in ("pexpert/protos.h", "pexpert/pexpert.h", "mach/mach_types.h",
+                 "mach/machine/vm_types.h", "mach/vm_types.h", "kern/debug.h",
+                 "kern/kern_types.h", "kern/kalloc.h", "libkern/kernel_mach_header.h",
+                 "os/overflow.h", "sys/types.h", "sys/appleapiopts.h", "libkern/libkern.h",
+                 "pexpert/arm/consistent_debug.h", "pexpert/arm/protos.h"):
+        path = includes / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (includes / "pexpert/boot.h").write_text("#include <pexpert/arm64/boot.h>\n")
+    u = (tmp / "loader.c").read_text(encoding="utf-8")
+    props = "".join(between(u, f"static void\ndt_prop_u{bits}(", "\n}") + "\n}\n"
+                    for bits in (32, 64))
+    (tmp / "dt_int.inc").write_text(props)
+    (tmp / "cores.inc").write_text(between(u, "uint64_t cpu_mpidr[8] =", 'dt_begin(&w, "cpus");'))
+    (tmp / "cpu_nodes.inc").write_text(between(u, 'dt_begin(&w, "cpus");', "/* UMI's external modem"))
+    (tmp / "gic.inc").write_text(between(u, 'dt_begin(&w, "gic");', "if (plat->uart != 0)"))
+    fill = between(u, "memset(ba, 0, PAGE_SIZE_MAX);", "/* any display")
+    fill += between(u, "ba->video.v_baseAddr = SCREEN.base;", "ba->video.v_depth = 32;")
+    (tmp / "fill.inc").write_text(
+        "#define PAGE_SIZE_MAX 16384\n#define UMI26_LOG_BYTES 0x100000ULL\n" +
+        between(u, "#define KERNEL_VIRT_BASE", "\n") + "\nint verbose = 0;\n" +
+        fill + "ba->video.v_depth = 32;\n")
+
+
+def build(tmp):
+    def run(*cmd):
+        subprocess.run(cmd, cwd=tmp, check=True)
+
+    objects = []
+    sources = [f for f in INPUTS if f.endswith(".c")]
+    sources += [ROOT / "kernel/umi26_early.c", TESTS / "fixture.c", TESTS / "support.c",
+                TESTS / "entry.c"]
+    for src in sources:
+        obj = Path(src).stem + ".o"
+        run("clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-ffreestanding",
+            "-fno-builtin", "-fno-stack-protector", "-mgeneral-regs-only",
+            "-Werror", "-I.", "-Itest-include", "-Ipexpert", "-Idrivers/board",
+            "-I", ROOT / "kernel", "-include", TESTS / "standalone.h", "-c", src, "-o", obj)
+        objects.append(obj)
+    run("ld64.lld", "-arch", "arm64", "-platform_version", "ios", "26.0", "26.0",
+        "-e", "_umi26_run", "-dead_strip", "-no_fixup_chains", "-o", "umi26-test.macho", *objects)
+    OUT.mkdir(exist_ok=True, parents=True)
+    for name in objects + ["umi26-test.macho"]:
+        shutil.copyfile(tmp / name, OUT / name)
+    print(f"Built ARM64 component test only: {OUT / 'umi26-test.macho'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("umi", "darwin", "xnu"):
+        parser.add_argument("--" + arg, type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory(prefix="umi26-xnu-") as work:
+            tmp = Path(work).resolve()
+            prepare(args.umi, args.darwin, tmp)
+            setup(args.xnu, tmp)
+            build(tmp)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

@@ -24,7 +24,7 @@ BOARD_FILES = {
 }
 
 
-def check(umi, darwin, tmp):
+def prepare(umi, darwin, tmp):
     stage(umi, darwin, tmp)
     isolate(tmp)
     loader = (tmp / "loader.c").read_text(encoding="utf-8")
@@ -46,6 +46,10 @@ def check(umi, darwin, tmp):
     gen = [sys.executable, "tools/boards.py", "--devices", str(ROOT / "devices")]
     subprocess.run(gen + ["check"], env=env, cwd=tmp, check=True)
     subprocess.run(gen + ["gen", "--out", str(tmp)], env=env, cwd=tmp, check=True)
+
+
+def check(umi, darwin, tmp):
+    prepare(umi, darwin, tmp)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
                     "-I", str(tmp), str(ROOT / "tests/umi26_board.c"), "-o", "board-test"],
                    cwd=tmp, check=True)

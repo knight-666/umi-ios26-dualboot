@@ -3,22 +3,11 @@
 #ifndef UMI26_DRAW_H
 #define UMI26_DRAW_H
 
-static const uint8_t umi26_font[][7] = {
-    /* A-Z, followed by digits 0-9. One 5-bit row per byte. */
-    {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {15,16,16,16,16,16,15},
-    {30,17,17,17,17,17,30}, {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
-    {15,16,16,23,17,17,15}, {17,17,17,31,17,17,17}, {31,4,4,4,4,4,31},
-    {7,2,2,2,2,18,12}, {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
-    {17,27,21,21,17,17,17}, {17,25,25,21,19,19,17}, {14,17,17,17,17,17,14},
-    {30,17,17,30,16,16,16}, {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17},
-    {15,16,16,14,1,1,30}, {31,4,4,4,4,4,4}, {17,17,17,17,17,17,14},
-    {17,17,17,17,17,10,4}, {17,17,17,21,21,21,10}, {17,17,10,4,10,17,17},
-    {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31},
-    {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
-    {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
-    {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14},
-    {14,17,17,15,1,1,14},
+struct caption {
+    uint16_t width, height, length;
+    const char *data;
 };
+#include "umi26_labels.h"
 
 static void
 umi26_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t rgb)
@@ -34,19 +23,34 @@ umi26_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t rgb)
     }
 }
 
-static void
-umi26_text(unsigned x, unsigned y, unsigned scale, const char *label, uint32_t rgb)
+/* Decode antialiased horizontal spans over a known solid background. */
+static int
+umi26_label(unsigned x, unsigned mid, const struct caption *label, uint32_t fg, uint32_t bg)
 {
-    for (; *label; ++label, x += 6 * scale) {
-        unsigned c = (unsigned char)*label;
-        if (c >= 'A' && c <= 'Z') c -= 'A';
-        else if (c >= '0' && c <= '9') c = 26 + c - '0';
-        else continue;
-        for (unsigned j = 0; j < 7; ++j)
-            for (unsigned i = 0; i < 5; ++i)
-                if (umi26_font[c][j] & (16u >> i))
-                    umi26_rect(x + i * scale, y + j * scale, scale, scale, rgb);
+    uint32_t colors[16] = {0};
+    unsigned row = 0, col = 0;
+    if (!label->width || !label->height || mid < label->height / 2 ||
+        x > SCREEN.width || label->width > SCREEN.width - x ||
+        mid > SCREEN.height || (label->height + 1u) / 2 > SCREEN.height - mid) return 0;
+    for (unsigned i = 1; i <= 15; ++i)
+        for (unsigned shift = 0; shift < 24; shift += 8) {
+            unsigned a = (fg >> shift) & 255, b = (bg >> shift) & 255;
+            colors[i] |= ((a * i + b * (15 - i) + 7) / 15) << shift;
+        }
+    const uint8_t *bytes = (const uint8_t *)label->data;
+    for (unsigned off = 0; off < label->length;) {
+        unsigned code = bytes[off++], count = (code & 15) + 1;
+        if (count == 16) {
+            if (off == label->length) return 0;
+            count += bytes[off++];
+        }
+        if (count > label->width - col || row >= label->height) return 0;
+        if (code >> 4)
+            umi26_rect(x + col, mid - label->height / 2 + row, count, 1, colors[code >> 4]);
+        col += count;
+        if (col == label->width) { col = 0; ++row; }
     }
+    return row == label->height && !col;
 }
 
 /* Full redraw only on a selection or phase change. The timer band changes
@@ -65,33 +69,35 @@ umi26_paint(unsigned seconds, int returning, int ios)
     if (full) {
         umi26_rect(0, 0, 1080, 2340, bg);
         umi26_rect(92, 296, 30, 30, accent);
-        umi26_text(152, 290, 6, "MI 10   RAM TEST 02", accent);
-        umi26_text(92, 444, 16, "BOOT MENU", light);
+        umi26_label(152, 311, &zh_version, accent, bg);
+        umi26_label(92, 492, &zh_title, light, bg);
         umi26_rect(92, 658, 896, 3, panel);
         int highlight = ios && !returning;
-        umi26_rect(92, 794, 896, 230, highlight ? panel : accent);
-        umi26_text(148, 870, 11, "ANDROID", highlight ? light : bg);
-        umi26_rect(92, 1052, 896, 230, highlight ? accent : panel);
-        umi26_text(148, 1130, 10, "IOS 26", highlight ? bg : light);
-        umi26_text(546, 1148, 5, "NOT INSTALLED", highlight ? bg : dim);
+        uint32_t android_bg = highlight ? panel : accent;
+        uint32_t ios_bg = highlight ? accent : panel;
+        umi26_rect(92, 794, 896, 230, android_bg);
+        umi26_label(148, 909, &zh_android, highlight ? light : bg, android_bg);
+        umi26_label(934 - zh_current.width, 909, &zh_current, highlight ? dim : bg, android_bg);
+        umi26_rect(92, 1052, 896, 230, ios_bg);
+        umi26_label(148, 1167, &zh_ios, highlight ? bg : light, ios_bg);
+        umi26_label(934 - zh_absent.width, 1167, &zh_absent, highlight ? bg : dim, ios_bg);
         if (returning) {
-            umi26_text(92, 1430, 8, "RETURN TO ANDROID", accent);
-            if (ios) umi26_text(92, 1544, 6, "NO IOS KERNEL", dim);
+            umi26_label(92, 1456, &zh_return, accent, bg);
+            if (ios) umi26_label(92, 1570, &zh_reason, dim, bg);
         } else {
-            umi26_text(92, 1430, 7, "VOL DOWN", light);
-            umi26_text(552, 1430, 7, "CHANGE", dim);
-            umi26_text(92, 1544, 7, "POWER", light);
-            umi26_text(552, 1544, 7, "CONFIRM", dim);
+            umi26_label(92, 1456, &zh_volume, light, bg);
+            umi26_label(552, 1456, &zh_change, dim, bg);
+            umi26_label(92, 1570, &zh_power, light, bg);
+            umi26_label(552, 1570, &zh_confirm, dim, bg);
         }
     }
     unsigned total = returning ? UMI_MENU_RESET_SECONDS : UMI_MENU_TIMEOUT_SECONDS;
     if (seconds > total) seconds = total;
-    char value[] = "00 S";
-    value[0] = '0' + seconds / 10;
-    value[1] = '0' + seconds % 10;
     umi26_rect(92, 1840, 896, 152, bg);
-    umi26_text(92, 1840, 7, returning ? "RESTART IN" : "TIMEOUT IN", dim);
-    umi26_text(804, 1840, 7, value, accent);
+    umi26_label(92, 1880, returning ? &zh_restart : &zh_timeout, dim, bg);
+    if (seconds >= 10) umi26_label(838, 1880, zh_digits[seconds / 10], accent, bg);
+    umi26_label(878, 1880, zh_digits[seconds % 10], accent, bg);
+    umi26_label(934, 1880, &zh_seconds, accent, bg);
     umi26_rect(92, 1960, 896, 16, panel);
     umi26_rect(92, 1960, 896 * seconds / total, 16, accent);
     clean_dcache(SCREEN.base + (full ? 0 : 1840 * SCREEN.stride),

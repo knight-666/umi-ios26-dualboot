@@ -28,7 +28,7 @@ MATCH(topOfKernelData); MATCH(video); MATCH(machineType); MATCH(deviceTreeP);
 MATCH(deviceTreeLength); MATCH(commandLine); MATCH(bootFlags); MATCH(memSizeActual);
 _Static_assert(sizeof(struct boot_args) == sizeof(struct target_args), "ABI mismatch");
 
-static _Alignas(16) uint8_t input[128 * 1024];
+static _Alignas(16) uint8_t input[256 * 1024];
 #undef PAYLOAD_BASE
 #define PAYLOAD_BASE ((uintptr_t)input)
 #include "payload.inc"
@@ -218,6 +218,19 @@ static void test_preview(void)
     SCREEN.width = 1080;
     SCREEN.height = HEIGHT;
     SCREEN.stride = PITCH * 4;
+    const struct caption *labels[] = {
+        &zh_version, &zh_title, &zh_android, &zh_current, &zh_ios, &zh_absent,
+        &zh_volume, &zh_change, &zh_power, &zh_confirm, &zh_return, &zh_reason,
+        &zh_timeout, &zh_restart, &zh_seconds
+    };
+    for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
+        assert(umi26_label(92, 500, labels[i], 0xffffff, 0));
+    for (unsigned i = 0; i < 10; ++i)
+        assert(umi26_label(878, 1880, zh_digits[i], 0xffffff, 0));
+    struct caption malformed = {32, 1, 1, "\xff"};
+    assert(!umi26_label(0, 10, &malformed, 0xffffff, 0));
+    assert(!umi26_label(1079, 500, &zh_title, 0xffffff, 0));
+    assert(!umi26_label(0, 2340, &zh_title, 0xffffff, 0));
     memset(pixels, 0xa5, sizeof(pixels));
     int before = attempts;
     start();

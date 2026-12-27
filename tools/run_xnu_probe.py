@@ -1,0 +1,80 @@
+"""Run only the local, standalone ARM64 UMI component test in Unicorn."""
+from pathlib import Path
+import struct
+
+BINARY = Path(__file__).resolve().parents[1] / "out/xnu26-probe/umi26-test.macho"
+# Test numbers correspond to tests/xnu26/fixture.c. Return values are from
+# kernel/umi26_early.h. Reset the CPU and all kernel globals between cases.
+CASES = (
+    ("umi", 0), ("padded stride", 0), ("wrong ABI", 1),
+    ("old board key only", 2), ("conflicting board names", 2),
+    ("wrong PSCI", 3), ("inconsistent RAM window", 4), ("short stride", 5),
+    ("wrong CPU count", 6), ("missing RAM size", 4),
+    ("unterminated arguments", 1), ("screen crosses reservation", 5),
+    ("missing CPU arguments", 6),
+    ("wrong physical core", 6), ("second core in diagnostic mode", 6),
+    ("wrong GIC redistributor", 7), ("zero timer frequency", 8),
+    ("shifted I/O base", 7), ("different timer frequency", 8),
+)
+
+
+def layout(data):
+    magic, arch, _, kind, count, size = struct.unpack_from("<6I", data)
+    if (magic, arch, kind) != (0xFEEDFACF, 0x0100000C, 2) or size + 32 > len(data):
+        raise ValueError("expected a local ARM64 Mach-O executable")
+    offset = 32
+    regions = {}
+    entry = None
+    for _ in range(count):
+        cmd, n = struct.unpack_from("<II", data, offset)
+        if n < 8 or offset + n > size + 32:
+            raise ValueError("invalid load command size")
+        if cmd == 0x19:
+            name, addr, span, start, length, _, prot = struct.unpack_from("<16s4QII", data, offset+8)
+            name = name.rstrip(b"\0")
+            if name in (b"__TEXT", b"__DATA_CONST", b"__DATA"):
+                if (n < 72 or not 0 < span <= 0x100000 or length > span or start+length > len(data)
+                        or addr % 4096 or prot != (5 if name == b"__TEXT" else 3)
+                        or name in regions):
+                    raise ValueError("unexpected test region")
+                regions[name] = addr, (span + 4095) & ~4095, prot, data[start:start+length]
+        elif cmd == 0x80000028:
+            entry, = struct.unpack_from("<Q", data, offset + 8)
+        offset += n
+    if (offset != size + 32 or b"__TEXT" not in regions or b"__DATA" not in regions or
+            entry is None or entry >= len(regions[b"__TEXT"][3]) or entry % 4):
+        raise ValueError("missing test code, data or entry")
+    return regions, regions[b"__TEXT"][0] + entry
+
+
+def run(regions, entry, case):
+    from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE
+    from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    for addr, size, prot, data in regions.values():
+        cpu.mem_map(addr, size, prot)
+        if data:
+            cpu.mem_write(addr, data)
+    stack, stop = 0x70000000, 0x71000000
+    cpu.mem_map(stack, 0x10000, UC_PROT_READ | UC_PROT_WRITE)
+    cpu.reg_write(UC_ARM64_REG_SP, stack + 0x10000)
+    cpu.reg_write(UC_ARM64_REG_X0, case)
+    cpu.reg_write(UC_ARM64_REG_LR, stop)
+    cpu.emu_start(entry, stop, count=500000)
+    if cpu.reg_read(UC_ARM64_REG_PC) != stop:
+        raise RuntimeError(f"case {case} did not return")
+    return cpu.reg_read(UC_ARM64_REG_X0)
+
+
+def main():
+    regions, entry = layout(BINARY.read_bytes())
+    for case, (name, expected) in enumerate(CASES):
+        actual = run(regions, entry, case)
+        if actual != expected:
+            raise RuntimeError(f"{name}: expected {expected}, got {actual}")
+        print(f"PASS: {name} => {actual}")
+    print(f"ARM64: {len(CASES)} component tests passed (emulator, no hardware)")
+
+
+if __name__ == "__main__":
+    main()

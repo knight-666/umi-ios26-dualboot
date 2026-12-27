@@ -1,0 +1,89 @@
+/* Intended for the UMI single-core diagnostic only. The caller supplies the
+ * same boot_args that PE_boot_args and SecureDTInit were initialized from. */
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
+#include <libkern/libkern.h>
+#include "umi26_early.h"
+#include "board.h"
+
+_Static_assert(sizeof(boot_args) == 1152, "unexpected XNU boot_args size");
+_Static_assert(BOOT_LINE_LENGTH == 1024, "expected XNU 12377 command line");
+
+static bool
+matches(DTEntry chosen, const char *name, const void *expected, unsigned length)
+{
+    const void *data;
+    unsigned size;
+    return SecureDTGetProperty(chosen, name, &data, &size) == kSuccess &&
+           size == length && !memcmp(data, expected, length);
+}
+
+enum umi26_result
+umi26_check_early(const boot_args *a)
+{
+    DTEntry chosen;
+    if (!a || a->Version != 2 || a->Revision != 2 || !a->deviceTreeP ||
+        !a->deviceTreeLength || !memchr(a->CommandLine, 0, sizeof(a->CommandLine)))
+        return UMI26_BAD_ABI;
+    if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+        !matches(chosen, "darwin-board", "umi", 4) ||
+        !matches(chosen, "hakios-board", "umi", 4))
+        return UMI26_BAD_BOARD;
+    const struct darwin_board *board = darwin_board();
+    if (!board || strcmp(board->name, "umi") || strcmp(board->soc, "sm8250"))
+        return UMI26_BAD_BOARD;
+    if (!matches(chosen, "psci-method", "smc", 4)) return UMI26_BAD_PSCI;
+
+    /* The loader keeps 1 MiB for diagnostics at the end of the claimed window. */
+    const uint64_t reserved = 0x100000;
+    if (!a->physBase || a->memSize != a->memSizeActual || a->memSize < 0x4000000 ||
+        a->memSize > 0x1f0000000ULL - reserved ||
+        a->physBase > UINT64_MAX - a->memSize - reserved ||
+        a->topOfKernelData <= a->physBase ||
+        a->topOfKernelData - a->physBase > a->memSize - 0x4000000)
+        return UMI26_BAD_RAM;
+    uint64_t window = a->memSize + reserved;
+    if (!matches(chosen, "dram-base", &a->physBase, sizeof(a->physBase)) ||
+        !matches(chosen, "dram-size", &window, sizeof(window)))
+        return UMI26_BAD_RAM;
+    const Boot_Video *v = &a->Video;
+    if (v->v_width != 1080 || v->v_height != 2340 || (v->v_depth & 255) != 32 ||
+        v->v_baseAddr < 0x9c000000 || v->v_baseAddr >= 0x9e400000 ||
+        (v->v_baseAddr & 3) || (v->v_rowBytes & 3) || v->v_rowBytes < 1080 * 4 ||
+        v->v_rowBytes > (0x9e400000 - v->v_baseAddr) / 2340)
+        return UMI26_BAD_DISPLAY;
+    int bootcpu = -1, cpus = -1;
+    if (!PE_parse_boot_argn("bootcpu", &bootcpu, sizeof(bootcpu)) || bootcpu != 7 ||
+        !PE_parse_boot_argn("cpus", &cpus, sizeof(cpus)) || cpus != 1)
+        return UMI26_BAD_CPU;
+
+    /* Logical CPU 0 is the only advertised core. It is physical core 7. */
+    DTEntry cpu, extra;
+    const uint32_t core = 0x700, logical = 0;
+    if (SecureDTLookupEntry(NULL, "/cpus/cpu0", &cpu) != kSuccess ||
+        !matches(cpu, "reg", &core, sizeof(core)) ||
+        !matches(cpu, "cpu-id", &logical, sizeof(logical)) ||
+        !matches(cpu, "state", "running", sizeof("running")) ||
+        SecureDTLookupEntry(NULL, "/cpus/cpu1", &extra) == kSuccess)
+        return UMI26_BAD_CPU;
+    const void *rate;
+    unsigned width;
+    uint64_t hz;
+    if (SecureDTGetProperty(cpu, "timebase-frequency", &rate, &width) != kSuccess ||
+        width != sizeof(hz)) return UMI26_BAD_TIMER;
+    memcpy(&hz, rate, sizeof(hz));
+    if (hz != 19200000 || !matches(cpu, "fixed-frequency", &hz, sizeof(hz)))
+        return UMI26_BAD_TIMER;
+
+    /* GICv3 offsets in /arm-io are relative to its physical I/O window. */
+    const uint64_t ranges[] = {0, 0x00400000, 0x3fc00000};
+    const uint64_t regs[] = {0x17a00000 - ranges[1], 0x10000,
+                             0x17a60000 - ranges[1], 0x100000};
+    DTEntry io, gic;
+    if (SecureDTLookupEntry(NULL, "/arm-io", &io) != kSuccess ||
+        !matches(io, "ranges", ranges, sizeof(ranges)) ||
+        SecureDTLookupEntry(NULL, "/arm-io/gic", &gic) != kSuccess ||
+        !matches(gic, "compatible", "arm,gic-v3", sizeof("arm,gic-v3")) ||
+        !matches(gic, "reg", regs, sizeof(regs))) return UMI26_BAD_GIC;
+    return UMI26_OK;
+}

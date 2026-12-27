@@ -74,6 +74,9 @@
 +	}
 @@ -3573,0 +3600 @@
 +	dt_prop_str(&w, "darwin-board", plat->name);
+@@ -3697 +3724 @@
+-	if (more_cores) {
++	if (more_cores && !umi_menu_run_deadline) {
 @@ -4329 +4356 @@
 -			parse_payload(&pi, 0);
 +			if (!parse_payload(&pi, 0)) { fb_reply("FAIL", "bad RAM payload"); return; }
@@ -97,7 +100,7 @@
 -		load_payload_from_volume();
 -	}
 -	print("== XNULOADER v3 ==\n");
-+	print("== UMI26 1024 RAM MENU ==\n");
++	print("== UMI26 1024 RAM MENU ZH-03 ==\n");
 @@ -4844,2 +4874,5 @@
 -	if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP)) || GOP->mode == NULL ||
 -	    GOP->mode->info == NULL || GOP->mode->fb_base == 0) {
