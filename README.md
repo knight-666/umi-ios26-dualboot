@@ -1,0 +1,38 @@
+# 小米 10 · Android 与 iOS 26.6.2 双启动研究
+
+目标机型为 **小米 10 标准版（umi，骁龙 865）**。希望保留 Android 的启动和恢复能力，在同一台手机上验证 iOS 26.6.2（23G90）的硬件适配。
+
+> **早期开发，暂无可刷镜像。** 目前只做了源码比对、电脑上的配置生成和离线计算。尚未编译出本项目的完整内核，未在小米 10 上启动 iOS 26。请勿把其他机型的启动镜像或分区参数写到手机上。
+
+## 现在有什么
+
+| 内容 | 当前进度 |
+| --- | --- |
+| [小米 10 板级配置](devices/umi/) | 已通过 HakiOS 上游的设备配置检查，已生成包含 umi 的配置表。仅声明基础平台信息，未启用外设特性，未指定存储写入区域 |
+| 新版内核接入 | 已定位启动参数、主板识别和设备驱动的接口差异。尚未完成移植 |
+| 双系统 | 标准版上游报告在一台 MIUI 手机上验证了 Android 与 iOS 16.5 的启动菜单。本项目尚未验证 26.6.2 |
+| 硬件与应用 | 显示、触控、电池、Wi-Fi 和系统应用均待本机验证。未验证 Apple ID 或 App Store |
+
+## 先做什么
+
+1. 保留小米 10 的 Android 入口和恢复路径。先在电脑上验证启动参数和设备树，确认异常情况会停止加载。
+2. 在临时启动环境中验证新内核能识别 `umi`、显示画面并重启回 Android。第一阶段不给 iOS 分配存储写入权限。
+3. 分别接入触控、按键、电量与温度、GPU 和 Wi-Fi。能看见桌面、能操作、能长时间运行各自需要测试。
+4. 最后才考虑常驻菜单。现有工程的系统卷、启动记录和数据区位置相互冲突，必须先完成离线检查和恢复测试。
+
+## 在电脑上检查板级配置
+
+这里的 `board.dts` 和 `soc.dtsi` 采用 HakiOS 的设备描述格式，不能当作 Android 设备树刷入手机。使用上游 [darwin 分支的指定提交](https://github.com/oosexgang/hakios-xnu-kernel/tree/f52ccab49d3ac6e22d2eed7f984e6f76984ef154)，在本仓库根目录运行下列命令。假设上游目录为同级的 `hakios-xnu-kernel`。
+
+```sh
+python -X utf8 ../hakios-xnu-kernel/tools/boards.py --devices devices check
+python -X utf8 ../hakios-xnu-kernel/tools/boards.py --devices devices gen --out out/boards
+```
+
+检查 `out/boards/platforms.h` 中是否出现 `platform_umi`。这一步不需要手机或系统镜像。板级参数来自[小米 10 启动器的 platform_umi](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L598-L605)，实际硬件仍须复核。
+
+## 一起参与
+
+欢迎通过 [Issues](https://github.com/knight-666/umi-ios26-dualboot/issues) 提交可复现的问题，或按[贡献指南](CONTRIBUTING.md)发起 Pull Request。优先欢迎能在电脑上复现的测试与不涉及个人信息的机型差异报告。
+
+本项目由社区独立研究，与 Apple、小米及各参考仓库无隶属关系。仓库只收录可公开分享的原创代码、配置和文档。请勿上传系统镜像、专有固件、账号资料、密钥或未经处理的手机备份。

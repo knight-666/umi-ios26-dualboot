@@ -1,0 +1,20 @@
+/dts-v1/;
+
+// Host-side draft for HakiOS's board reader. Never use as the Android DTB.
+// Sources and revisions are documented in docs/porting.md.
+/ {
+    name = "umi";
+    description = "Xiaomi Mi 10 (standard edition)";
+    soc = "sm8250";
+    features = <>;
+
+    backlight {
+        type = "soft";
+    };
+
+    // Hint from platform_umi. A live boot must also check the GOP geometry.
+    // Other SM8250 devices can have the same address.
+    loader {
+        fb-base = <0x9c000000>;
+    };
+};
