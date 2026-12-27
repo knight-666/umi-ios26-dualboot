@@ -2,7 +2,11 @@
  * same boot_args that PE_boot_args and SecureDTInit were initialized from. */
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
+#ifdef ARM64_BOARD_CONFIG_UMI
+#include <pexpert/protos.h>
+#else
 #include <libkern/libkern.h>
+#endif
 #include "umi26_early.h"
 #include "board.h"
 
@@ -23,8 +27,11 @@ umi26_check_early(const boot_args *a)
 {
     DTEntry chosen;
     if (!a || a->Version != 2 || a->Revision != 2 || !a->deviceTreeP ||
-        !a->deviceTreeLength || !memchr(a->CommandLine, 0, sizeof(a->CommandLine)))
+        !a->deviceTreeLength)
         return UMI26_BAD_ABI;
+    unsigned end = 0;
+    while (end < sizeof(a->CommandLine) && a->CommandLine[end]) ++end;
+    if (end == sizeof(a->CommandLine)) return UMI26_BAD_ABI;
     if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
         !matches(chosen, "darwin-board", "umi", 4) ||
         !matches(chosen, "hakios-board", "umi", 4))
