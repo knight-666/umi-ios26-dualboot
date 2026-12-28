@@ -10,7 +10,7 @@ else:
     from ram_executable import BASE, inspect
 
 
-def probe(path, nm):
+def probe(path, nm, size):
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_EXEC
     from unicorn import arm64_const as arm
     data = path.read_bytes()
@@ -23,7 +23,7 @@ def probe(path, nm):
     if set(symbols) != names:
         raise ValueError("unexpected startup symbols")
     pc, target = inspect(data, symbols)
-    phys, size = 0x100000000, 0x80000000
+    phys = 0x100000000
     args = phys + 0x4000000 - 0x4000
     machine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     # Only code pages and a synthetic argument page. No MMIO or system image.
@@ -56,7 +56,8 @@ def probe(path, nm):
         actual = machine.reg_read(getattr(arm, "UC_ARM64_REG_" + name))
         if actual != wanted:
             raise ValueError(f"{name}: got {actual:#x}, expected {wanted:#x}")
-    print(f"{path.name}: first branch, boot fields, page-table address and stack OK. Stopped before MMU switch.")
+    print(f"{path.name} ({size >> 20} MiB): first branch, boot fields, page-table address "
+          "and stack OK. Stopped before MMU switch.")
 
 
 if __name__ == "__main__":
@@ -65,4 +66,5 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     args = parser.parse_args()
     for name in ("direct.macho", "combined.macho"):
-        probe(args.directory / name, args.nm)
+        for size in (0x80000000, (6336 - 1) << 20):  # ZH-04 span minus the loader log
+            probe(args.directory / name, args.nm, size)

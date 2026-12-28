@@ -52,6 +52,11 @@ def setup(xnu, tmp):
     props = "".join(between(u, f"static void\ndt_prop_u{bits}(", "\n}") + "\n}\n"
                     for bits in (32, 64))
     (tmp / "dt_int.inc").write_text(props)
+    (tmp / "supervisor.inc").write_text(
+        between(u, "if (umi_menu_run_deadline != 0 && kernel_mpidr == this_mpidr)", "#endif"))
+    (tmp / "allowed_args.inc").write_text(
+        between((ROOT / "loader/umi26.h").read_text(), "static int\numi26_args_ok(",
+                "static int\numi26_cmdline_fits("))
     (tmp / "cores.inc").write_text(between(u, "uint64_t cpu_mpidr[8] =", 'dt_begin(&w, "cpus");'))
     (tmp / "cpu_nodes.inc").write_text(between(u, 'dt_begin(&w, "cpus");', "/* UMI's external modem"))
     (tmp / "gic.inc").write_text(between(u, 'dt_begin(&w, "gic");', "if (plat->uart != 0)"))

@@ -9,6 +9,8 @@ extern void *fixture_tree(unsigned *size);
 int umi26_run(unsigned test)
 {
     boot_args *args = make_fixture(test);
+    if (!args) return 11; /* rejected by loader before handoff */
+    if (test == 52 && args->memSize != (6335ULL << 20)) return 4;
     PE_state.bootArgs = args;
     /* No kernel page tables in Unicorn. Parse only the backing bytes.
      * The board code checks the published virtual address independently. */

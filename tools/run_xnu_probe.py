@@ -31,6 +31,9 @@ CASES = (
     ("MMU off", 10), ("caches off", 10), ("wrong TG1", 10),
     ("TTBR1 walks off", 10), ("stale TTBR1", 10), ("unaligned root", 10),
     ("zero root", 10), ("SART at root", 9),
+    ("ZH-04 core 0 supervises core 7, 6336 MiB span", 0),
+    ("core 0 cannot supervise itself", 11), ("core 7 cannot supervise itself", 11),
+    ("log reservation counted as usable", 4), ("unapproved extra boot option", 11),
 )
 
 

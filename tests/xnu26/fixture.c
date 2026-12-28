@@ -6,6 +6,7 @@
 #include "dt.inc"
 #include "dt_int.inc"
 #define print(...) ((void)0)
+#include "allowed_args.inc"
 #define PSCI_NOT_SUPPORTED (-1)
 #define psci_call(...) (__builtin_trap(), -1)
 static _Alignas(16384) uint8_t argument_page[16384];
@@ -25,6 +26,8 @@ void *make_fixture(unsigned test)
     if (test == 15) instance.gic_redist += 0x10000;
     const struct platform *plat = &instance;
     uint64_t phys_base = 0x100000000ULL, win_size = 0x80000000;
+    /* ZH-04 showed the span, not its physical address. Keep a synthetic base. */
+    if (test >= 52) win_size = 6336ULL << 20;
     if (test == 23) phys_base += 0x4000;
     if (test == 24) win_size -= 0x4000;
     if (test == 25) phys_base = 0x9c000000, win_size = 0x10000000;
@@ -39,6 +42,11 @@ void *make_fixture(unsigned test)
 #include "fill.inc"
     const char line[] = "debug=0x8 bootcpu=7 cpus=1";
     memcpy(ba->commandLine, line, sizeof(line));
+    if (test >= 52 && test != 56) {
+        const char normal[] = "-v bootcpu=7 cpus=1";
+        memcpy(ba->commandLine, normal, sizeof(normal));
+        if (test == 53) ba->commandLine[11] = '0';
+    }
     struct dt_writer w = {.base = tree, .cur = tree, .end = tree + sizeof(tree)};
     dt_begin(&w, "device-tree");
     dt_begin(&w, "chosen");
@@ -54,8 +62,13 @@ void *make_fixture(unsigned test)
     dt_prop_str(&w, "psci-method", (plat->psci_hvc || test == 5) ? "hvc" : "smc");
     dt_end(&w);
     const int more_cores = 1; /* upstream flag is set by any cpus=, even cpus=1 */
-    const uint64_t umi_menu_run_deadline = 1, this_mpidr = 0;
-    const uint64_t kernel_mpidr = (uint64_t)(test == 13 ? 6 : 7) << plat->core_shift;
+    const uint64_t umi_menu_run_deadline = 1, this_mpidr = test == 54 ? 0x700 : 0;
+    const uint64_t kernel_mpidr = (uint64_t)(test == 13 ? 6 : test == 53 ? 0 : 7) << plat->core_shift;
+#include "supervisor.inc"
+    if (test >= 52 && !umi26_args_ok(ba->commandLine)) {
+        if (test == 53) __builtin_trap(); /* supervisor must reject it first */
+        return NULL;
+    }
     /* From the matching stock Kona DTBs. The loader reads CNTFRQ_EL0 live. */
     const uint64_t cntfrq = test == 16 ? 0 : (test == 18 ? 24000000 : 19200000);
     uint64_t ranges[3] = {0, plat->io_base, plat->io_size};
@@ -68,7 +81,7 @@ void *make_fixture(unsigned test)
 #include "cores.inc"
     if (test == 14) cpu_mpidr[cpu_count++] = 0x600;
 #include "cpu_nodes.inc"
-    if (test == 38 || test == 42) {
+    if (test == 38 || test == 42 || test >= 52) {
         dt_begin(&w, "baseband");
         dt_prop_str(&w, "compatible", "qcom,ext-sdx55m");
         dt_prop_str(&w, "model", "Qualcomm SDX55");
@@ -112,5 +125,6 @@ void *make_fixture(unsigned test)
     if (test == 32) ba->topOfKernelData = phys_base + 0x4000;
     if (test == 33) ba->deviceTreeLength = 0;
     if (test == 34) ba->deviceTreeP = UINT64_MAX;
+    if (test == 55) ba->memSize = ba->memSizeActual = win_size;
     return ba;
 }
