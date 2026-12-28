@@ -13,6 +13,7 @@
 #endif
 
 extern uint64_t cpu_ttep;
+extern void umi26_progress(unsigned stage);
 static bool translation_checked;
 
 /* Only the non-monitor XNU configuration is supported. At the TTBR1
@@ -27,6 +28,7 @@ ml_enable_monitor(void)
     if (!umi26_translation_ok(el, control, tcr, ttbr, cpu_ttep))
         __builtin_trap();
     translation_checked = true;
+    umi26_progress(3);
 }
 
 /* SM8250 has no Apple SART. Accept only the known RAM tree. An unexpected
@@ -37,4 +39,5 @@ sart_bootstrap(void)
     if (!translation_checked || umi26_check_early(PE_state.bootArgs) != UMI26_OK ||
         !umi26_ram_io_ok())
         __builtin_trap();
+    umi26_progress(4);
 }

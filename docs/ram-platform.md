@@ -2,6 +2,8 @@
 
 本次在[触屏实验](umi-touch.md)的基础上，单独构建了一个不提供外部内核扩展接口的 ARM64 实验版本。它能在电脑上进入第一颗 CPU 的启动代码。没有验证手机上的内存保护、页表切换、系统挂载、桌面或 Android 双启动。文件不可刷写。
 
+后续的[页表切换和心跳实验](ram-heartbeat.md)使用同一构建命令，增加一个心跳对象，并替换临时构建目录里的启动对象。下文的对象数和文件大小保留为加入心跳前的基线。
+
 ## 参考项目和区别
 
 [小米 10 至尊版](https://github.com/ClEirayiya/MI10U-ios26#readme)的作者报告同一款芯片可以进入系统。该项目以已有内核树为基础，不能凭启动截图推断三个接口的实现。[K40 构建脚本](https://github.com/xiongnemo/hakios-alioth27/blob/7a72a4809f6b7bd17fe20ea57b1332deb6298a97/kernel/build.sh#L201-L205)区分内核构建和外部扩展接口检查。[HakiOS common 对照](common26.md)记录了通用主板所用的空函数和固定状态。

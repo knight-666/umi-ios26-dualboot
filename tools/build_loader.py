@@ -31,7 +31,7 @@ def pinned(path):
     return data
 
 
-def stage(umi, darwin, tmp):
+def stage(umi, darwin, tmp, xnu_probe=False):
     for name in PINS:
         src = (darwin / "arch/arm64/boot/src" if name == "xnu.h"
                else umi / "devices/xiaomi-mi-10/loader")
@@ -42,6 +42,18 @@ def stage(umi, darwin, tmp):
                  "umi26_observe.h", "umi26_core7.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
+    (tmp / "umi26_seed.h").write_bytes((ROOT / "loader/umi26_seed.h").read_bytes())
+    if xnu_probe:
+        source = (tmp / "loader.c").read_text()
+        for old, new in (
+                ('#include "umi_rng.h"', '#include "umi26_seed.h"'),
+                ("uint8_t seed[64];", "uint8_t seed[UMI26_SEED_BYTES];"),
+                ("umi_rng_seed(BS, seed)", "umi26_seed(BS, seed)"),
+                ("EFI RNG supplied 64 bytes", "EFI RNG supplied 256 bytes")):
+            if source.count(old) != 1:
+                raise ValueError("unexpected UMI entropy provider")
+            source = source.replace(old, new)
+        (tmp / "loader.c").write_text(source)
 
 
 def between(text, left, right):
@@ -55,6 +67,9 @@ def isolate(tmp):
     d = (tmp / "xnu.h").read_text(encoding="utf-8")
     m = (tmp / "rammenu.c").read_text(encoding="utf-8")
     chunks = {
+        "watch_types": between(u, "struct kernel_live {", "};") + "};\n"
+                       + between(u, "#define KERNEL_LIVE_MAGIC2", "#define NOTE_SECONDS"),
+        "watch_poll": between(u, "if (arrived && live != NULL) {", "if (block_enabled) {"),
         "abi": between(u, "struct boot_video {", "#define MH_MAGIC_64"),
         "target": between(d, "struct boot_video {", "#define MH_MAGIC_64"),
         "payload": between(u, "struct payload_header {", "#define KERNEL_VIRT_BASE")
@@ -106,6 +121,14 @@ def check_xnu(tmp, header):
 
 def check(tmp, menu=None, xnu_boot=None):
     isolate(tmp)
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-I", str(tmp), str(ROOT / "tests/umi26_seed.c"), "-o", "seed-test"],
+                   cwd=tmp, check=True)
+    subprocess.run([str(tmp / "seed-test")], cwd=tmp, check=True)
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-I", str(tmp), str(ROOT / "tests/umi26_pulse.c"), "-o", "pulse-test"],
+                   cwd=tmp, check=True)
+    subprocess.run([str(tmp / "pulse-test")], cwd=tmp, check=True)
     if xnu_boot:
         check_xnu(tmp, xnu_boot)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
@@ -121,7 +144,7 @@ def check(tmp, menu=None, xnu_boot=None):
     subprocess.run([str(tmp / "core-test"), *command[1:]], cwd=tmp, check=True, timeout=15)
 
 
-def build(tmp, headers, core7=False):
+def build(tmp, headers, core7=False, xnu_probe=False):
     for name in ("identity.h", "owner_key.h", "darwin_identity.h"):
         if not (headers / name).is_file():
             raise ValueError(f"missing local UMI prerequisite: {name}")
@@ -136,7 +159,10 @@ def build(tmp, headers, core7=False):
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
     verify_efi(data, core7)
-    out = ROOT / "out" / ("umi26-ram-05" if core7 else "umi26-ram-04")
+    if xnu_probe and b"EFI RNG supplied 256 bytes" not in data:
+        raise ValueError("missing XNU entropy adapter")
+    out = ROOT / "out" / ("umi26-xnu-probe" if xnu_probe else
+                          "umi26-ram-05" if core7 else "umi26-ram-04")
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "loader.efi"
     dest.write_bytes(data)
@@ -150,16 +176,17 @@ def main():
     parser.add_argument("--darwin", required=True, type=Path)
     parser.add_argument("--headers", type=Path, help="also link EFI using pre-existing UMI headers")
     parser.add_argument("--core7", action="store_true", help="ZH-05 one-shot PSCI core test")
+    parser.add_argument("--xnu-probe", action="store_true", help="separate offline 256-byte RNG build")
     parser.add_argument("--check-menu", type=Path, help="test a locally packed menu.payload in C")
     parser.add_argument("--xnu-boot", type=Path, help="also compare against Apple's ARM64 boot.h")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-") as work:
             tmp = Path(work)
-            stage(args.umi, args.darwin, tmp)
+            stage(args.umi, args.darwin, tmp, args.xnu_probe)
             check(tmp, args.check_menu, args.xnu_boot)
             if args.headers:
-                build(tmp, args.headers, args.core7)
+                build(tmp, args.headers, args.core7, args.xnu_probe)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

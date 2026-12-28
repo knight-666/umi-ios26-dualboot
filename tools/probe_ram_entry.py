@@ -11,24 +11,31 @@ else:
     from ram_executable import BASE, inspect
 
 
+def secondary_code(image):
+    if hashlib.sha256(image).hexdigest() not in {
+            "a2aa4bb00d76435dbda6bd4c89bf9eb3ed0d416b1dc8a45a34dd6f14a1528a30",
+            "a5d98a9a88b9886f6d760885d8df7047d75684840ef3d752fa64820d4c7861ec"}:
+        raise ValueError("review the secondary entry and offsets for this EFI revision")
+    # From the linked PE disassembly, all offsets relative to a simulated load base.
+    entry = 0x1240
+    pe, = struct.unpack_from("<I", image, 60)
+    header, = struct.unpack_from("<H", image, pe + 20)
+    name, span, rva, _, raw = struct.unpack_from("<8s4I", image, pe + 24 + header)
+    if name.rstrip(b"\0") != b".text" or not rva <= entry < rva + span - 84:
+        raise ValueError("secondary entry outside EFI text")
+    # Only the 21 instructions from other_cpu_entry to its indirect branch.
+    start = raw + entry - rva
+    return image[start:start + 84]
+
+
 def secondary(machine, image, kernel_pc, args):
     """Emulate the unused kernel handoff in the exact EFI build tested on umi."""
     from unicorn import UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
     from unicorn import arm64_const as arm
-    if hashlib.sha256(image).hexdigest() != "a2aa4bb00d76435dbda6bd4c89bf9eb3ed0d416b1dc8a45a34dd6f14a1528a30":
-        raise ValueError("review the secondary entry and offsets for this EFI revision")
-    # From the linked PE disassembly, all offsets relative to a simulated load base.
     base = 0x40000000
     entry, context, stage = base + 0x1240, base + 0x2c060, base + 0x2c200
-    pe, = struct.unpack_from("<I", image, 60)
-    header, = struct.unpack_from("<H", image, pe + 20)
-    name, span, rva, _, raw = struct.unpack_from("<8s4I", image, pe + 24 + header)
-    if name.rstrip(b"\0") != b".text" or not base + rva <= entry < base + rva + span - 84:
-        raise ValueError("secondary entry outside EFI text")
-    # Only the 21 instructions from other_cpu_entry to its indirect branch.
-    start = raw + entry - base - rva
     machine.mem_map(entry & ~4095, 4096, UC_PROT_READ | UC_PROT_EXEC)
-    machine.mem_write(entry, image[start:start + 84])
+    machine.mem_write(entry, secondary_code(image))
     machine.mem_map(context & ~4095, 4096, UC_PROT_READ | UC_PROT_WRITE)
     machine.mem_write(context + 24, struct.pack("<Q", 0x30d01805))
     machine.mem_write(context + 40, struct.pack("<Q", 0x300000))

@@ -90,7 +90,8 @@ def compile_component(tmp, src, tree, board_dir, template):
     """Compile a board component using only the selected UMI object's macros."""
     obj = tree / "BUILD/obj"
     bsd = template in ("bsd_init", "kern_mib")
-    subsystem = "bsd" if bsd else "pexpert"
+    assembly = template == "start"
+    subsystem = "osfmk" if assembly else ("bsd" if bsd else "pexpert")
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
     record = json.loads((config / (template + ".o.json")).read_text().strip().rstrip(","))
     args = record["arguments"]
@@ -118,7 +119,8 @@ def compile_component(tmp, src, tree, board_dir, template):
     if template == "kern_mib":
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")
-    subprocess.run(["clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-mkernel",
+    language = ["-x", "assembler-with-cpp"] if assembly else ["-std=gnu11"]
+    subprocess.run(["clang", "--target=arm64-apple-ios26.0", *language, "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",
                     "-mgeneral-regs-only", "-Werror", *warnings, "-include", config / "meta_features.h",
                     *macros, *("-I" + str(d) for d in includes), "-isystem", resource / "include",
@@ -127,7 +129,7 @@ def compile_component(tmp, src, tree, board_dir, template):
     # Reject unexpected resolved includes, even if an export is a symlink.
     allowed = (ROOT / "kernel", resource / "include", *includes)
     files = [Path(s).resolve() for s in deps.read_text().split()[1:] if s != "\\"]
-    if (src not in files or (not bsd and board_dir / "board.h" not in files) or
+    if (src not in files or (not bsd and not assembly and board_dir / "board.h" not in files) or
             (src.stem == "umi26_board" and board_dir / "board_table.h" not in files) or
             any(not any(f.is_relative_to(d) for d in allowed)
                                 or ".sdk/" in str(f).lower() for f in files)):

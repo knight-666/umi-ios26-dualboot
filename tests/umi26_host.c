@@ -401,6 +401,39 @@ static void test_supervisor(void)
 }
 #endif
 
+#include "watch_types.inc"
+static unsigned hung_logs;
+
+static void log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
+{
+    assert(live && !slide);
+    ++hung_logs;
+}
+
+static void test_silence(void)
+{
+    struct kernel_live channel = {.magic = KERNEL_LIVE_MAGIC, .magic2 = KERNEL_LIVE_MAGIC2};
+    uint64_t last_beat = 0, last_beat_at = 0, slide = 0;
+    int status = 0;
+    /* Simulated clock ticks here are seconds. Exercise the staged loader's own branch. */
+    static const unsigned times[] = {0, 1, 11, 21, 70, 71, 72, 73, 121};
+    static const unsigned beats[] = {0, 1, 2, 3, 3, 4, 5, 6, 4};
+    assert(SILENCE_SECONDS == 50);
+    for (unsigned i = 0; i < sizeof(times) / sizeof(*times); ++i) {
+        ticks = times[i];
+        channel.heartbeat = beats[i];
+        int arrived = i != 6;
+        const struct kernel_live *live = i == 7 ? NULL : &channel;
+#define seconds_since(t) (ticks - (t))
+#include "watch_poll.inc"
+#undef seconds_since
+        assert(last_beat == (i >= 6 ? 4 : beats[i]));
+        assert(status == (ticks == 121 ? OTHER_CPU_HUNG : 0));
+        assert(hung_logs == (ticks == 121));
+    }
+    puts("PASS: staged loader heartbeat refresh, 49/50 second boundary and hang log");
+}
+
 int main(int argc, char **argv)
 {
     test_bounds();
@@ -413,6 +446,7 @@ int main(int argc, char **argv)
     test_supervisor();
 #endif
     assert(map_reads == before);
+    test_silence();
     if (argc == 2) test_packed(argv[1]);
     printf("PASS: %zu-byte ABI, %zu-byte line, board properties, display, RAM, menu and rejection paths\n",
            sizeof(struct boot_args), sizeof(((struct boot_args *)0)->commandLine));

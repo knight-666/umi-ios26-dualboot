@@ -36,6 +36,27 @@ def mib_source(data):
     return text.replace(lines[0] + "\n", "")
 
 
+def instrument(data):
+    if hashlib.sha256(data).hexdigest() != "dd10c4f5cf96b8e64c46a43ba795f3138bba76e15ea47febad189f23a96b9b8d":
+        raise ValueError("unexpected prepared UMI start.s")
+    text = data.decode()
+    # x9 and x10 are scratch here. The second site is cold boot only, still
+    # on the identity mapping. Neither site needs a stack or a C function.
+    for stage, anchor in enumerate(("// Invalidate all entries in the bootstrap page tables",
+                                    "// Return to arm_init()"), 1):
+        if text.count(anchor) != 1:
+            raise ValueError("ambiguous cold boot progress site")
+        sequence = [
+            "adrp x9, EXT(umi26_live)@page",
+            "add x9, x9, EXT(umi26_live)@pageoff",
+            f"mov w10, #{stage * 16}", "str w10, [x9, #128]",
+            "add x10, x9, #128", "dc cvac, x10", "dsb sy",
+            f"mov x10, #{stage}", "str x10, [x9, #8]", "dc cvac, x9", "dsb sy",
+        ]
+        text = text.replace(anchor, "\n\t".join(sequence + [anchor]))
+    return text
+
+
 def build(tree, source, out):
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
@@ -46,11 +67,14 @@ def build(tree, source, out):
         if hashlib.sha256(data).hexdigest() != PIN[header]:
             raise ValueError("unexpected board header")
         (inc / "board.h").write_bytes(data)
+        (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
+        compile_component(tmp, inc / "start.s", tree, inc, "start")
+        compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
         compile_component(tmp, ROOT / "kernel/umi26_platform.c", tree, inc, "umi26_board")
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
         out.mkdir()
-        for name in ("umi26_platform.o", "kern_mib.o"):
+        for name in ("umi26_platform.o", "kern_mib.o", "umi26_live.o", "start.o"):
             shutil.copyfile(tmp / name, out / name)
 
 

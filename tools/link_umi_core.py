@@ -95,6 +95,11 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         if paths.count(original) != 1 or any(p.name == "umi26_platform.o" for p in paths):
             raise ValueError("expected the original BSD platform query")
         paths[paths.index(original)] = platform.resolve() / "kern_mib.o"
+        original = build / "osfmk/RELEASE/start.o"
+        if paths.count(original) != 1 or any(p.name == "umi26_live.o" for p in paths):
+            raise ValueError("expected the original cold boot entry")
+        paths[paths.index(original)] = platform.resolve() / "start.o"
+        paths.append(platform.resolve() / "umi26_live.o")
         paths.append(platform.resolve() / "umi26_platform.o")
     paths.extend(build / name for name in EXTRA)
     paths.extend(runtime / name for name in RUNTIME)
