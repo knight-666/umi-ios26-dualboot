@@ -122,7 +122,7 @@ def configure(src):
              f"appendBytes(&{value}, sizeof({value}))")
 
     arm = src / "pexpert/arm"
-    for name in ("umi26_early.c", "umi26_early.h", "umi26_board.c", "umi26_layout.h"):
+    for name in ("umi26_early.c", "umi26_early.h", "umi26_board.c", "umi26_layout.h", "umi26_board_api.h"):
         (arm / name).write_text((ROOT / "kernel" / name).read_text())
     anchor = "pexpert/arm/pe_bootargs.c"
     edit(src / "pexpert/conf/files.arm64", anchor,
@@ -135,12 +135,13 @@ def configure(src):
          "\t\tumi26_early_result = umi26_check_early(boot_args_ptr);\n" + anchor)
 
 
-def stage_tree(xnu, umi, darwin, dest):
+def stage_tree(xnu, umi, darwin, dest, expected_common=False):
     if dest.exists() or dest.is_relative_to(xnu) or any(c.isspace() for c in str(dest)):
         raise ValueError("choose a new directory outside XNU, without spaces")
     with tempfile.TemporaryDirectory(prefix="umi-native-") as work:
         tmp = Path(work)
-        prepare(umi, darwin, tmp)
+        if prepare(umi, darwin, tmp) != expected_common:
+            raise ValueError("board source does not match selected branch")
         shutil.copytree(xnu, dest, symlinks=True, ignore=shutil.ignore_patterns(".git", "BUILD"))
         for path in dest.rglob("*"):
             if path.is_symlink():
@@ -157,12 +158,16 @@ def stage_tree(xnu, umi, darwin, dest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("xnu", "umi", "darwin", "dest"):
+    for name in ("xnu", "umi", "dest"):
         parser.add_argument("--" + name, type=Path, required=True)
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--darwin", type=Path)
+    sources.add_argument("--common", type=Path)
     parser.add_argument("--interfaces", type=Path, help="optional pinned include/external for compilation tests")
     parser.add_argument("--platform-sources", action="store_true", help="try Apple's additional ARM64 sources")
     args = parser.parse_args()
-    stage_tree(args.xnu.resolve(), args.umi.resolve(), args.darwin.resolve(), args.dest.resolve())
+    stage_tree(args.xnu.resolve(), args.umi.resolve(), (args.darwin or args.common).resolve(),
+               args.dest.resolve(), expected_common=bool(args.common))
     if args.interfaces:
         add_interfaces(args.dest.resolve(), args.interfaces.resolve())
     if args.platform_sources:

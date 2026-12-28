@@ -60,6 +60,11 @@ void *make_fixture(unsigned test)
     const uint64_t cntfrq = test == 16 ? 0 : (test == 18 ? 24000000 : 19200000);
     uint64_t ranges[3] = {0, plat->io_base, plat->io_size};
     if (test == 17) ranges[1] += 16;
+    if (test == 35) {
+        instance.io_base = ranges[1] = 0x00400000;
+        instance.io_size = ranges[2] = 0x3fc00000;
+    }
+    if (test == 36) instance.io_base = 0x00400000; /* stale offsets under new ranges */
 #include "cores.inc"
     if (test == 14) cpu_mpidr[cpu_count++] = 0x600;
 #include "cpu_nodes.inc"

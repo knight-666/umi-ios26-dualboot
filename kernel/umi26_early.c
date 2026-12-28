@@ -9,7 +9,7 @@
 #endif
 #include "umi26_early.h"
 #include "umi26_layout.h"
-#include "board.h"
+#include "umi26_board_api.h"
 
 _Static_assert(sizeof(boot_args) == 1152, "unexpected XNU boot_args size");
 _Static_assert(BOOT_LINE_LENGTH == 1024, "expected XNU 12377 command line");
@@ -41,7 +41,7 @@ umi26_check_early(const boot_args *a)
         !matches(chosen, "darwin-board", "umi", 4) ||
         !matches(chosen, "hakios-board", "umi", 4))
         return UMI26_BAD_BOARD;
-    const struct darwin_board *board = darwin_board();
+    const umi26_board_t *board = UMI26_BOARD_LOOKUP();
     if (!board || strcmp(board->name, "umi") || strcmp(board->soc, "sm8250"))
         return UMI26_BAD_BOARD;
     if (!matches(chosen, "psci-method", "smc", 4)) return UMI26_BAD_PSCI;
@@ -80,7 +80,8 @@ umi26_check_early(const boot_args *a)
         return UMI26_BAD_TIMER;
 
     /* GICv3 offsets in /arm-io are relative to its physical I/O window. */
-    const uint64_t ranges[] = {0, 0x00400000, 0x3fc00000};
+    /* The UMI reference DTBs put the Kona global clock controller at 1 MiB. */
+    const uint64_t ranges[] = {0, 0x00100000, 0x3ff00000};
     const uint64_t regs[] = {0x17a00000 - ranges[1], 0x10000,
                              0x17a60000 - ranges[1], 0x100000};
     DTEntry io, gic;

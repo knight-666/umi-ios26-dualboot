@@ -1,0 +1,43 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools.link_umi_core import linker_options, profile
+
+
+class CoreLinkTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.flags = self.root / ".LDFLAGS"
+        self.base = ("-Wl,-e,__start -Wl,-static -Wl,-image_base,0xfffffff007004000 "
+                     f"-Wl,-alias_list,{self.root}/all-alias.exp "
+                     f"-Wl,-exported_symbols_list,{self.root}/all-kpi.exp")
+
+    def test_full_export_and_alias_lists_retained(self):
+        self.flags.write_text(self.base + "\0")
+        result = linker_options(self.root)
+        for option, name in (("-alias_list", "all-alias.exp"), ("-exported_symbols_list", "all-kpi.exp")):
+            self.assertEqual(Path(result[result.index(option) + 1]), self.root / name)
+
+    def test_fail_on_layout_changes(self):
+        for flags in (self.base.replace("__start", "_test"), self.base.replace("all-kpi", "other"),
+                      self.base.replace("-Wl,-static", ""), self.base + " -Wl,-undefined,dynamic_lookup",
+                      self.base + " -Wl,-e,__start", self.base + " -Wl,-sectcreate,a,b,other"):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                self.flags.write_text(flags)
+                linker_options(self.root)
+
+    def test_combining_objects_can_change_names_but_not_dependency_types(self):
+        path = self.root / "link.log"
+        text = ('Undefined symbols for architecture arm64:\n'
+                '  "_platform", referenced from:\n'
+                '      _init in board.o\n'
+                'ld: symbol(s) not found for architecture arm64\n')
+        path.write_text(text)
+        first = profile(path)
+        path.write_text(text.replace("board.o", "umi-core.o"))
+        self.assertEqual(profile(path), first)
+        path.write_text(text.replace("_init in board.o", "-exported_symbol[s_list] command line option"))
+        self.assertNotEqual(profile(path), first)

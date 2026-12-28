@@ -54,6 +54,10 @@ def check_tree(path):
             raise ValueError(f"unexpected MPIDR for CPU {core}")
     if read("/psci", "method", "s") != "smc":
         raise ValueError("expected PSCI via SMC")
+    gcc = "/soc/qcom,gcc@100000"
+    if ("qcom,gcc-kona" not in read(gcc, "compatible", "s").split() or
+            read(gcc, "reg") != (0x00100000, 0x001f0000)):
+        raise ValueError("unexpected UMI clock controller")
     gic = "/soc/interrupt-controller@17a00000"
     if ("arm,gic-v3" not in read(gic, "compatible", "s").split() or
             read(gic, "reg") != (0x17a00000, 0x10000, 0x17a60000, 0x100000)):
@@ -75,7 +79,7 @@ def check_image(image):
             count += int(check_tree(path))
         if not count:
             raise ValueError("no Kona hardware description")
-        print(f"PASS: {count} DTBs, 8 MPIDRs, SMC, GICv3, 19.2 MHz and timer PPIs")
+        print(f"PASS: {count} DTBs, 8 MPIDRs, SMC, Kona GCC, GICv3, 19.2 MHz and timer PPIs")
         print("Hardware declarations only. Does not verify device identity or bootability.")
 
 

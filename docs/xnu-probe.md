@@ -21,7 +21,7 @@ python3 tools/build_xnu_probe.py --umi ../umi --darwin ../darwin --xnu ../xnu-12
 python3 tools/run_xnu_probe.py
 ```
 
-第一个命令在 `out/xnu26-probe/` 生成 ARM64 目标文件和本地测试程序。第二个命令为每组输入重新建立模拟环境。35 组测试中 4 组合法样本通过，31 组异常样本均返回预期错误码。测试覆盖机型、PSCI、显示、CPU、计时器、GIC 和内存布局。
+第一个命令在 `out/xnu26-probe/` 生成 ARM64 目标文件和本地测试程序。第二个命令为每组输入重新建立模拟环境。37 组测试中 4 组合法样本通过，33 组异常样本均返回预期错误码。测试覆盖机型、PSCI、显示、CPU、计时器、GIC、[外设窗口](common26.md)和内存布局。
 
 ## 启动器如何交出设备树
 
@@ -40,7 +40,7 @@ python3 tools/build_xnu_probe.py --umi ../umi --darwin ../darwin --xnu ../xnu-12
 python3 tools/run_xnu_probe.py --kernel-headers
 ```
 
-本次两种构建均通过相同的 35 组测试。第二种构建分别检查了启动检查代码的 207 个编译输入和板级代码的 206 个编译输入，未发现 SDK 路径。该结果只涉及这两个编译单元。测试环境的栈检查失败会终止模拟执行。两种输出分目录保存，不能用于 Fastboot。
+本次两种构建均通过相同的 37 组测试。第二种构建分别检查了启动检查代码的 208 个编译输入和板级代码的 207 个编译输入，未发现 SDK 路径。该结果只涉及这两个编译单元。测试环境的栈检查失败会终止模拟执行。两种输出分目录保存，不能用于 Fastboot。
 
 如本地已有匹配的原厂 Android v2 格式 boot.img，可用以下命令独立核对硬件。需要 `fdtget`，不要求连接手机。
 

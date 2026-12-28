@@ -65,12 +65,20 @@ def setup(xnu, tmp):
         fill + "ba->video.v_depth = 32;\n")
 
 
-def compile_board(tmp, src, tree):
+def compile_board(tmp, src, tree, common=False):
     """Use the UMI kernel's generated header tree, without replaying build commands."""
     obj = tree / "BUILD/obj"
     config = obj / "RELEASE_ARM64_UMI/pexpert/RELEASE"
+    board_dir = tree / "pexpert/arm"
+    if common:
+        # Supply both headers from this run's pinned common generator.
+        # Keep the original darwin tree and its generated board files intact.
+        board_dir = tmp / "common-include"
+        board_dir.mkdir(exist_ok=True)
     for name, generated in (("board.h", "drivers/board/board.h"), ("board_table.h", "board_table.h")):
-        if (tree / "pexpert/arm" / name).read_bytes() != (tmp / generated).read_bytes():
+        if common:
+            shutil.copyfile(tmp / generated, board_dir / name)
+        elif (board_dir / name).read_bytes() != (tmp / generated).read_bytes():
             raise ValueError(f"stale UMI board input: {name}")
     record = json.loads((config / (src.stem + ".o.json")).read_text().strip().rstrip(","))
     args = record["arguments"]
@@ -86,10 +94,10 @@ def compile_board(tmp, src, tree):
            ("SDKROOT", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH")}
     resource = Path(subprocess.check_output(["clang", "-print-resource-dir"], env=env,
                                             text=True).strip()).resolve()
-    includes = [config, tree / "pexpert"]
+    includes = [board_dir, config, tree / "pexpert"]
     includes += [obj / "EXPORT_HDRS" / part for part in
                  ("pexpert", "osfmk", "bsd", "libkern", "iokit", "libsa", "security", "san")]
-    includes += [tree / "EXTERNAL_HEADERS", tree / "pexpert/arm"]
+    includes += [tree / "EXTERNAL_HEADERS"]
     deps = tmp / (src.stem + ".d")
     subprocess.run(["clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",
@@ -100,13 +108,15 @@ def compile_board(tmp, src, tree):
     # Reject unexpected resolved includes, even if an export is a symlink.
     allowed = (ROOT / "kernel", resource / "include", *includes)
     files = [Path(s).resolve() for s in deps.read_text().split()[1:] if s != "\\"]
-    if (src not in files or any(not any(f.is_relative_to(d) for d in allowed)
+    if (src not in files or board_dir / "board.h" not in files or
+            (src.stem == "umi26_board" and board_dir / "board_table.h" not in files) or
+            any(not any(f.is_relative_to(d) for d in allowed)
                                 or ".sdk/" in str(f).lower() for f in files)):
         raise ValueError("unexpected dependency in UMI board build")
     print(f"{src.name}: checked {len(files)} kernel compilation inputs")
 
 
-def build(tmp, tree=None):
+def build(tmp, tree=None, common=False):
     def run(*cmd):
         subprocess.run(cmd, cwd=tmp, check=True)
 
@@ -118,7 +128,7 @@ def build(tmp, tree=None):
     for src in sources:
         obj = Path(src).stem + ".o"
         if tree and src in (ROOT / "kernel/umi26_early.c", ROOT / "kernel/umi26_board.c"):
-            compile_board(tmp, src, tree)
+            compile_board(tmp, src, tree, common)
             objects.append(obj)
             continue
         run("clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-ffreestanding",
@@ -128,7 +138,8 @@ def build(tmp, tree=None):
         objects.append(obj)
     run("ld64.lld", "-arch", "arm64", "-platform_version", "ios", "26.0", "26.0",
         "-e", "_umi26_run", "-dead_strip", "-no_fixup_chains", "-o", "umi26-test.macho", *objects)
-    dest = OUT / "kernel-headers" if tree else OUT
+    base = OUT / "common" if common else OUT
+    dest = base / "kernel-headers" if tree else base
     dest.mkdir(exist_ok=True, parents=True)
     for name in objects + ["umi26-test.macho"]:
         shutil.copyfile(tmp / name, dest / name)
@@ -137,16 +148,21 @@ def build(tmp, tree=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("umi", "darwin", "xnu"):
+    for arg in ("umi", "xnu"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--darwin", type=Path)
+    sources.add_argument("--common", type=Path)
     parser.add_argument("--kernel-headers", type=Path, help="existing UMI XNU tree with BUILD/obj")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-xnu-") as work:
             tmp = Path(work).resolve()
-            prepare(args.umi, args.darwin, tmp)
+            common = prepare(args.umi, args.darwin or args.common, tmp)
+            if common != bool(args.common):
+                raise ValueError("board source does not match selected branch")
             setup(args.xnu, tmp)
-            build(tmp, args.kernel_headers.resolve() if args.kernel_headers else None)
+            build(tmp, args.kernel_headers.resolve() if args.kernel_headers else None, common)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

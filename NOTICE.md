@@ -16,6 +16,8 @@ Git 忽略规则只影响未跟踪文件。推送前按[贡献指南](CONTRIBUTI
 
 ## 使用的来源
 
+2026-12-28 对照 [HakiOS common 的分目录许可](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/NOTICE.md)和[红米 K40 的硬件描述](https://github.com/xiongnemo/hakios-alioth27/blob/7a72a4809f6b7bd17fe20ea57b1332deb6298a97/arch/arm64/boot/dts/alioth/soc.dtsi#L174-L185)，新增主板接口选择和部分链接诊断。根据小米 10 本地设备树及安卓驱动链接，调整启动器补丁、设备配置和内核检查中的外设范围。上游生成工具、生成的主板表和内核对象未随仓库分发。详见[对照记录](docs/common26.md)。
+
 - `loader/umi26.patch` 包含[小米 10 启动器](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c)原行。2026-12-27 的改动涉及内存窗口、参数及启动菜单。上游把该启动器和设备层列入 MIT，内核部分另列 APSL。保留[上游声明及 MIT 全文](LICENSES/HakiOS.txt)，其中上游所称的 LICENSE.APSL 对应这里的 [APSL 2.0](LICENSES/APSL-2.0.txt)。
 - 2026-12-28 在该启动器交接前加入[内存布局检查](kernel/umi26_layout.h)，并更新板级测试。设备树槽和参数页的大小、顺序及地址换算依据见[测试记录](docs/xnu-probe.md)。
 - 2026-12-28 新增的 `kernel/umi26_dma.c` 和配套工具仅用于[设备编号分类实验](docs/umi-dma.md)。文中列明设备树规范、小米公开配置与本地测量的区别。未附原厂设备树、提取表或手机日志。

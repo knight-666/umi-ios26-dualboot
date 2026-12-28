@@ -2,19 +2,19 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/protos.h>
-#include "board.h"
+#include "umi26_board_api.h"
 #include "board_table.h"
 
-const struct darwin_board *
-darwin_board(void)
+const umi26_board_t *
+UMI26_BOARD_LOOKUP(void)
 {
     DTEntry chosen;
     const void *value;
     unsigned size;
-    if (darwin_board_count != 1 || strcmp(darwin_boards[0].name, "umi") ||
+    if (UMI26_BOARD_COUNT != 1 || strcmp(UMI26_BOARDS[0].name, "umi") ||
         SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
         SecureDTGetProperty(chosen, "darwin-board", &value, &size) != kSuccess ||
         size != sizeof("umi") || memcmp(value, "umi", size))
         return NULL;
-    return &darwin_boards[0];
+    return &UMI26_BOARDS[0];
 }

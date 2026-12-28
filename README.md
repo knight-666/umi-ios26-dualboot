@@ -12,7 +12,8 @@
 | --- | --- |
 | [小米 10 板级配置](devices/umi/) | 已通过 HakiOS 上游的设备配置检查，已生成包含 umi 的配置表。仅声明基础平台信息，未启用外设特性，未指定存储写入区域 |
 | [中文启动菜单](docs/loader.md) | 第二版真机验证音量下键切换和超时返回安卓。第三版现场确认中文显示清晰，按电源键后看到返回提示，随后回到安卓 |
-| [ARM64 内核组件](docs/xnu-probe.md) | 启动器和内核共用内存布局检查。独立编译和使用 XNU 生成头文件的板级编译均通过相同的 35 组 ARM64 模拟检查。未完成内核链接 |
+| [ARM64 内核组件](docs/xnu-probe.md) | 两套主板接口分别用两种方式编译，各通过同一批 37 组 ARM64 模拟检查 |
+| [HakiOS common 对照](docs/common26.md) | 修正外设窗口以覆盖主时钟控制器。1,007 个对象已部分链接，仍缺 70 个符号，没有可启动内核 |
 | [UMI 内核构建](docs/xnu-native.md) | 启动入口和主板检查已编译。常规构建仍缺 5 项内存管理与保护组件 |
 | [DriverKit 和链接复查](docs/driverkit.md) | Xcode 生成 19 组接口，全部 129 个 C++ 目标文件已重编。诊断链接从 315 个未解析符号降到 203 个 |
 | [内存映射实验](docs/pmap.md) | 离线编译了实验性 pmap.o，试链接剩 70 个符号。56 组 ARM64 模拟检查通过。平台接口未经硬件验证，不能启动 |
@@ -59,7 +60,7 @@ python -X utf8 ../hakios-xnu-kernel/tools/boards.py --devices devices check
 python -X utf8 ../hakios-xnu-kernel/tools/boards.py --devices devices gen --out out/boards
 ```
 
-检查 `out/boards/platforms.h` 中是否出现 `platform_umi`。这一步不需要手机或系统镜像。板级参数来自[小米 10 启动器的 platform_umi](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L598-L605)，实际硬件仍须复核。
+检查 `out/boards/platforms.h` 中是否出现 `platform_umi`。这一步不需要手机或系统镜像。板级参数以[小米 10 启动器的 platform_umi](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L598-L605)为起点，外设地址范围已根据[主时钟控制器位置](docs/common26.md)调整。
 
 ## 一起参与
 

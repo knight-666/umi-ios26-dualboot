@@ -24,6 +24,7 @@ CASES = (
     ("RAM ends at display base", 0), ("shifted virtual base and DT", 4),
     ("partial DT word", 4), ("no space for DT", 4), ("empty DT", 1),
     ("DT at address limit", 4),
+    ("old I/O window omits Kona GCC", 7), ("new I/O base with old GIC offsets", 7),
 )
 
 
@@ -83,8 +84,10 @@ def run(regions, entry, case, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel-headers", action="store_true", help="run the kernel-header variant")
+    parser.add_argument("--common", action="store_true", help="use the HakiOS common board build")
     args = parser.parse_args()
-    binary = BINARY.parent / "kernel-headers" / BINARY.name if args.kernel_headers else BINARY
+    folder = BINARY.parent / "common" if args.common else BINARY.parent
+    binary = (folder / "kernel-headers" if args.kernel_headers else folder) / BINARY.name
     regions, entry = layout(binary.read_bytes())
     for case, (name, expected) in enumerate(CASES):
         actual = run(regions, entry, case)

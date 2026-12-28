@@ -1,0 +1,130 @@
+"""Partially link one offline ARM64 UMI object, then compare two strict links.
+
+Run in the existing local UMI experiment directory. Never package the result.
+"""
+import argparse
+from collections import Counter
+from pathlib import Path
+import subprocess
+import sys
+
+if __package__:
+    from .link_gaps import unresolved
+    from .report_umi_xnu import EXTRA, arm64_kind
+else:
+    from link_gaps import unresolved
+    from report_umi_xnu import EXTRA, arm64_kind
+
+BOARD = ("umi26_early.o", "umi26_board.o")
+RUNTIME = ("firehose/firehose_buffer.o", "pthread/pthread_kern_init.o",
+           "pthread/pthread_kern_support.o", "pthread/pthread_kern_synch.o")
+ARITY = {"-e": 1, "-sectalign": 3, "-sectcreate": 3, "-segprot": 3,
+         "-pagezero_size": 1, "-version_load_command": 0, "-function_starts": 0,
+         "-headerpad": 1, "-pie": 0, "-static": 0, "-segaddr": 2, "-image_base": 1,
+         "-rename_section": 4, "-rename_segment": 2, "-segment_order": 1,
+         "-exported_symbols_list": 1, "-alias_list": 1}
+
+
+def linker_options(build):
+    # Reuse the local link layout, not the compiler command or SDK search paths.
+    text = (build / ".LDFLAGS").read_bytes().replace(b"\0", b" ").decode()
+    args, counts = [], Counter()
+    for flag in text.split():
+        if flag == "-Wl,-force_load,/System/Library/KernelSupport/libUMI.os.RELEASE.a":
+            continue  # Missing in the reference experiment. No substitute is supplied.
+        if not flag.startswith("-Wl,"):
+            continue
+        option, *values = flag.split(",")[1:]
+        if ARITY.get(option) != len(values) or any(not v or v.startswith(("-", "@")) for v in values):
+            raise ValueError(f"unexpected linker option {option}")
+        counts[option] += 1
+        if option in ("-exported_symbols_list", "-alias_list", "-sectcreate"):
+            name = {"-exported_symbols_list": "all-kpi.exp", "-alias_list": "all-alias.exp",
+                    "-sectcreate": "symbolsets.plist"}[option]
+            if not (option == "-sectcreate" and values[-1] == "/dev/null"):
+                if Path(values[-1]) != build / name:
+                    raise ValueError(f"unexpected {option} input")
+        if option == "-e" and values != ["__start"]:
+            raise ValueError("unexpected kernel entry")
+        args.extend([option, *values])
+    for option in ("-e", "-static", "-exported_symbols_list", "-alias_list", "-image_base"):
+        if counts[option] != 1:
+            raise ValueError(f"expected one {option}")
+    return args
+
+
+def inputs(lab, build, source, board, runtime):
+    paths = [Path(line) for line in source.read_text().splitlines()]
+    if not paths or any(not p.is_absolute() or not p.resolve().is_relative_to(lab) for p in paths):
+        raise ValueError("expected a trusted local file list")
+    for name in BOARD:
+        original = build / "pexpert/RELEASE" / name
+        if paths.count(original) != 1:
+            raise ValueError(f"expected one {name}")
+        paths[paths.index(original)] = board / name
+    paths.extend(build / name for name in EXTRA)
+    paths.extend(runtime / name for name in RUNTIME)
+    if (len({p.resolve() for p in paths}) != len(paths) or
+            any(arm64_kind(p) != 1 or "\n" in str(p) for p in paths)):
+        raise ValueError("expected unique ARM64 Mach-O objects")
+    return paths
+
+
+def profile(log):
+    return {symbol: (export, bool(callers)) for symbol, (export, callers) in unresolved(log).items()}
+
+
+def link(args):
+    lab = Path.cwd().resolve()
+    build = lab / "release/BUILD/obj/RELEASE_ARM64_UMI"
+    flags = linker_options(build)
+    items = inputs(lab, build, args.filelist, args.board.resolve(), args.runtime.resolve())
+    out = args.output.resolve()
+    out.mkdir(exist_ok=False)
+    manifest = out / "objects.list"
+    manifest.write_text("".join(f"{p}\n" for p in items))
+    core = out / "umi-core.o"
+    ld = [args.ld, "-arch", "arm64"]
+    with (out / "partial.log").open("xb") as log:
+        subprocess.run(ld + ["-r", "-filelist", manifest, "-o", core],
+                       stdout=log, stderr=subprocess.STDOUT, check=True)
+    if arm64_kind(core) != 1:
+        raise ValueError("expected a relocatable ARM64 core")
+    defs = subprocess.check_output([args.nm, "-gU", core], text=True)
+    names = {line.split()[-1] for line in defs.splitlines() if line.strip()}
+    selectors = names & {"_darwin_board", "_hakios_board"}
+    if len(selectors) != 1 or not {"__start", "_umi26_check_early", "_arm_vm_init"} <= names:
+        raise ValueError("incomplete UMI kernel object")
+    print(f"Partial link: {len(items)} inputs, {core.stat().st_size} bytes, {selectors.pop()}. "
+          "MH_OBJECT only; not bootable.", flush=True)
+    reports = []
+    for label, sources in (("direct", ["-filelist", manifest]), ("combined", [core])):
+        report = out / (label + ".log")
+        with report.open("xb") as log:
+            r = subprocess.run(ld + ["-ios_version_min", "16.5", *flags, "-o",
+                                     out / (label + ".diagnostic"), *sources],
+                               stdout=log, stderr=subprocess.STDOUT, cwd=build)
+        if not r.returncode:
+            raise ValueError("link behavior changed; review the local result separately")
+        gaps = profile(report)
+        print(f"{label}: {len(gaps)} missing, {sum(direct for _, direct in gaps.values())} directly referenced.")
+        reports.append(gaps)
+    if reports[0] != reports[1]:
+        raise ValueError("partial link changed the unresolved symbol profile")
+    if args.baseline and reports[0] != profile(args.baseline):
+        raise ValueError("unresolved symbols differ from baseline")
+    print("Verified matching failures. Neither final link succeeded.")
+    return 3
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("filelist", "board", "runtime", "output"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--ld", required=True, help="trusted Theos ld64")
+    parser.add_argument("--nm", default="llvm-nm")
+    parser.add_argument("--baseline", type=Path)
+    try:
+        sys.exit(link(parser.parse_args()))
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))

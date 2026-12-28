@@ -59,14 +59,22 @@ static int SecureDTLookupEntry(DTEntry parent, const char *path, DTEntry *chosen
 }
 
 /* Both dynamic fallback paths are out of scope for the compiled table. */
+#ifdef _HAKIOS_BOARD_H
+#define darwin_board hakios_board
+#define darwin_board_has hakios_board_has
+#define DARWIN_BACKLIGHT_SOFT HAKIOS_BACKLIGHT_SOFT
+#else
 static bool darwin_opencore_import(struct darwin_board *b) { (void)b; return false; }
 static bool darwin_uefi_import(struct darwin_board *b) { (void)b; return false; }
+#endif
 #include "lookup.inc"
 
 static void reset_lookup(void)
 {
     found = NULL;
+#ifndef _HAKIOS_BOARD_H
     board_source = "none";
+#endif
     looked = false;
 }
 
@@ -80,7 +88,10 @@ static void rejected(const char *name, const char *bytes, unsigned len)
     dt_end(&w);
     assert(!w.overflow && !w.depth);
     length = (size_t)(w.cur - node);
-    assert(!darwin_board() && !strcmp(board_source, "none"));
+    assert(!darwin_board());
+#ifndef _HAKIOS_BOARD_H
+    assert(!strcmp(board_source, "none"));
+#endif
 }
 
 int main(void)
@@ -89,6 +100,9 @@ int main(void)
     const struct original_platform *plat = &original_umi;
     assert(!strcmp(plat->name, platform_umi.name));
     assert(plat->io_base == platform_umi.io_base && plat->io_size == platform_umi.io_size);
+    assert(plat->io_base == 0x100000 && plat->io_base + plat->io_size == 0x40000000);
+    assert(plat->io_size >= 0x1f0000 && plat->gic_dist == 0x17a00000 &&
+           plat->gic_redist == 0x17a60000);
     assert(plat->gic_dist == platform_umi.gic_dist && plat->gic_redist == platform_umi.gic_redist);
     assert(plat->cores == platform_umi.cores && plat->core_shift == platform_umi.core_shift);
     assert(plat->small_cores == platform_umi.small_cores && plat->psci_hvc == platform_umi.psci_hvc);
@@ -100,7 +114,10 @@ int main(void)
     assert(!w.overflow && !w.depth);
     length = (size_t)(w.cur - node);
     const struct darwin_board *b = darwin_board();
-    assert(b && !strcmp(board_source, "built-in"));
+    assert(b);
+#ifndef _HAKIOS_BOARD_H
+    assert(!strcmp(board_source, "built-in"));
+#endif
     assert(!strcmp(b->name, "umi") && !strcmp(b->soc, "sm8250"));
     assert(!darwin_board_has(UINT32_MAX) && b->backlight.type == DARWIN_BACKLIGHT_SOFT);
     reset_lookup();
@@ -111,6 +128,6 @@ int main(void)
     rejected("chosen", "umi\0x", 5);
     rejected("chosen", "cas", 4);
     rejected("other", "umi", 4);
-    puts("PASS: loader /chosen -> Darwin built-in umi (sm8250), six invalid nodes rejected");
+    puts("PASS: loader /chosen -> built-in umi (sm8250), six invalid nodes rejected");
     return 0;
 }

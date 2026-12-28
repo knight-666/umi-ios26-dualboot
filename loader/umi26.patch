@@ -12,6 +12,9 @@
 @@ -160,0 +161,2 @@
 +
 +#include "umi26.h"
+@@ -599 +601 @@
+-	.name = "umi", .io_base = 0x00400000, .io_size = 0x3FC00000,
++	.name = "umi", .io_base = 0x00100000, .io_size = 0x3FF00000,
 @@ -2638,0 +2641 @@
 +	int umi26_abi;
 @@ -2672 +2675 @@

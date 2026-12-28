@@ -1,11 +1,11 @@
-// Hardware facts from the Mi 10 loader's platform_umi, for offline checks.
+// Mi 10 platform_umi with the I/O window extended down to the Kona GCC.
 // No storage layout, charger settings or active peripheral drivers.
 / {
     name = "sm8250";
     description = "Qualcomm Snapdragon 865 (Kona)";
     platform {
-        io-base = <0x00400000>;
-        io-size = <0x3fc00000>;
+        io-base = <0x00100000>;
+        io-size = <0x3ff00000>;
         gic-dist = <0x17a00000>;
         gic-redist = <0x17a60000>;
         cores = <8>;
