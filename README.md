@@ -64,4 +64,4 @@ python -X utf8 ../hakios-xnu-kernel/tools/boards.py --devices devices gen --out 
 
 欢迎通过 [Issues](https://github.com/knight-666/umi-ios26-dualboot/issues) 提交可复现的问题，或按[贡献指南](CONTRIBUTING.md)发起 Pull Request。优先欢迎能在电脑上复现的测试与不涉及个人信息的机型差异报告。
 
-本项目由社区独立研究，与 Apple、小米及各参考仓库无隶属关系。仓库只收录可公开分享的原创代码、配置和文档。请勿上传系统镜像、专有固件、账号资料、密钥或未经处理的手机备份。
+本项目由社区独立研究，与 Apple、小米及各参考仓库无隶属关系。提交前请阅读[来源、许可与公开范围](NOTICE.md)。仓库没有为全部代码统一授权，也不提供 iOS、Apple SDK、手机固件或可刷写的系统包。

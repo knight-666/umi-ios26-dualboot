@@ -16,7 +16,7 @@ else:
 
 def unpack(archive, digest, names, dest):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-        raise ValueError("artifact digest does not match the GitHub Actions run")
+        raise ValueError("artifact digest does not match the trusted local build")
     wanted = {n + suffix for n in names for suffix in (".h", ".iig.cpp")}
     with ZipFile(archive) as z:
         entries = z.infolist()
@@ -107,7 +107,7 @@ def rebuild(lab, archive, digest, out, jobs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("sha256", help="GitHub artifact digest without the sha256: prefix")
+    parser.add_argument("sha256", help="SHA-256 recorded at generation time, without a prefix")
     parser.add_argument("output", type=Path)
     parser.add_argument("-j", type=int, default=6)
     args = parser.parse_args()

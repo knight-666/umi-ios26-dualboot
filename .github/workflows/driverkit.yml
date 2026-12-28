@@ -1,4 +1,4 @@
-name: XNU DriverKit generation
+name: XNU DriverKit check (no downloads)
 on:
   workflow_dispatch:
     inputs:
@@ -7,11 +7,6 @@ on:
         type: choice
         options: [macos-26-intel, macos-26]
         default: macos-26-intel
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/driverkit.yml
-      - tools/generate_driverkit.sh
 
 permissions:
   contents: read
@@ -30,12 +25,13 @@ jobs:
           ref: ac9718fb1af618d5ce8678d0dc6e8a58f252216f
           path: upstream/xnu
           persist-credentials: false
-      - name: Generate from the pinned public XNU definitions
+      - name: Check the pinned public XNU definitions without publishing outputs
         shell: bash
-        run: bash tools/generate_driverkit.sh upstream/xnu out/iig
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: driverkit-12377.121.6
-          path: out/iig/
-          if-no-files-found: error
-          retention-days: 3
+        run: |
+          set -euo pipefail
+          if ! bash tools/generate_driverkit.sh upstream/xnu "$RUNNER_TEMP/iig" >"$RUNNER_TEMP/iig.log" 2>&1; then
+            echo "DriverKit generation failed. Inspect locally with authorized inputs."
+            exit 1
+          fi
+          test "$(wc -l < "$RUNNER_TEMP/iig/SHA256SUMS")" -eq 38
+          echo "Verified 19 pairs of files. No artifacts published."

@@ -25,8 +25,9 @@
 
 ## 在同一实验目录复现
 
-1. 先完成[首次构建](xnu-native.md)，保留原来的 `diagnostic.*/link.log`。使用仓库的 Actions 页面运行 **XNU DriverKit generation**，下载对应 run 的 `driverkit-12377.121.6` ZIP 并核对其 SHA-256。工作流只保存三天，可重新生成。生成器注释和打包时间可能改变摘要。只使用可信工作流和自己生成的编译记录。
-2. 本轮使用 Intel 主机生成的 ZIP，摘要为 `5a2133573616bea41b243791da6aed76065331cc49b8b91c9243754175a36650`。设置 `IIG_ZIP` 为本轮文件的绝对路径，`IIG_SHA256` 为对应工作流报告的摘要，`PROFILE_SRC` 指向上述 compiler-rt 的 lib/profile 目录，`OLD_LOG` 为首次诊断链接日志。LLVM 20 目录还需包含 llvm-link、opt 和 llvm-nm。
+1. 先核实[许可与使用范围](../NOTICE.md)，保留[首次构建](xnu-native.md)的 `diagnostic.*/link.log`。上面的两次运行是历史记录。当前 Actions 仅手动检查生成结果，不再上传文件。请勿重跑带上传步骤的旧任务。
+2. 只使用有权生成并用于该环境的本地输入。[生成脚本](../tools/generate_driverkit.sh)接收固定版本的 XNU 目录和一个尚不存在的输出目录。重编工具要求本地 ZIP 顶层直接包含 19 个头文件、19 个 `.iig.cpp` 和 `SHA256SUMS`。设置 `IIG_ZIP` 为本地包的绝对路径，`IIG_SHA256` 为在可信生成端记录的 SHA-256。时间戳可能改变摘要。不要公开上传这些文件。
+3. 设置 `PROFILE_SRC` 指向上述 compiler-rt 的 lib/profile 目录，`OLD_LOG` 为首次诊断链接日志。LLVM 20 目录还需包含 llvm-link、opt 和 llvm-nm。
 
 ```bash
 cd "$LAB"
