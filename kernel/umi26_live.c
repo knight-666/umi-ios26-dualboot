@@ -4,6 +4,8 @@
 #include <kern/clock.h>
 #include <kern/startup.h>
 #include <kern/thread_call.h>
+#include <libkern/crypto/register_crypto.h>
+#include <libkern/crypto/crypto_internal.h>
 #include "board.h"
 
 static inline void
@@ -39,7 +41,7 @@ struct umi26_channel umi26_live __attribute__((aligned(64), used)) = {
              "UMI: TTBR1 OK  \n"
              "UMI: RAM DT OK \n"
              "UMI: GIC ready \n"
-             "UMI: timer OK  \n",
+             "UMI: RNG ready \n",
 };
 
 static thread_call_t pulse_call;
@@ -70,12 +72,8 @@ pulse(thread_call_param_t arg, thread_call_param_t unused)
     (void)unused;
     if (umi26_live.stop)
         return;
-    if (umi26_live.beat == 5) {
-        umi26_progress(6);
-    } else {
-        ++umi26_live.beat;
-        publish_line(&umi26_live.beat);
-    }
+    ++umi26_live.beat;
+    publish_line(&umi26_live.beat);
     schedule_pulse();
 }
 
@@ -83,6 +81,15 @@ static void
 start_pulse(void)
 {
     if (umi26_live.beat != 5) __builtin_trap();
+#if defined(KERNEL) || !defined(UMI26_HOST_TEST)
+    /* EARLY_BOOT rank LAST follows the VM consumer at rank MIDDLE.
+     * Check the registration only. Never expose seed or output bytes. */
+    if (!g_crypto_funcs || !g_crypto_funcs->random_kmem_ctx_size_fn ||
+        !g_crypto_funcs->random_kmem_init_fn || !g_crypto_funcs->random_generate_fn ||
+        !g_crypto_funcs->random_uniform_fn)
+        __builtin_trap();
+#endif
+    umi26_progress(6);
     pulse_call = thread_call_allocate(pulse, NULL);
     if (pulse_call == NULL)
         __builtin_trap();

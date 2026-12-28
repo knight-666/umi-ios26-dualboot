@@ -9,9 +9,11 @@ import time
 import xml.etree.ElementTree as ET
 
 if __package__:
+    from . import probe_umi_rng
     from .ram_guest_tree import guest_tree
     from .probe_ram_entry import BASE, inspect, secondary_code
 else:
+    import probe_umi_rng
     from ram_guest_tree import guest_tree
     from probe_ram_entry import BASE, inspect, secondary_code
 
@@ -213,14 +215,20 @@ def exercise_irq(cpu, symbols):
     cpu.run_to(symbols["_kernel_bootstrap"])
     require(count() == 3, "unexpected additional interrupt")
     check_channel(cpu.read(live, CHANNEL_BYTES), live, 5)
-    # The standalone image does not provide the late random service.
-    # Stop at the consumer's entry, before its first call to the provider.
+    if "_minicrypto_init" in symbols:
+        probe_umi_rng.exercise_provider(cpu, symbols)
+        raw = cpu.read(live, CHANNEL_BYTES)
+        check_channel(raw, live, 6)
+        require(raw[217:233] == b"UMI: RNG ready \n", "missing RNG progress record")
+        return
+    # Provider-free baseline. Stop before the first consumer dereferences it.
     cpu.run_to(symbols["_crypto_random_kmem_ctx_size"])
     require(cpu.read(symbols["_g_crypto_funcs"], 8) == bytes(8),
             "random provider state changed, review the next safe stop")
 
 
-def probe(path, nm, qemu, size, code, virt=False):
+def probe(path, nm, qemu, size, code, virt=False, rng=False):
+    require(not rng or virt, "the RNG runtime check requires --virt-irq")
     needed = {"__start", "_start_first_cpu", "_umi26_live", "_arm_init", "_intstack_top",
               "_bootstrap_pagetables", "_PE_init_platform", "_ml_parse_cpu_topology",
               "_arm_vm_init", "_ml_enable_monitor", "_sart_bootstrap", "_cpu_ttep",
@@ -228,11 +236,15 @@ def probe(path, nm, qemu, size, code, virt=False):
     if virt:
         needed.update({"_umi26_irq_selftest", "_sleh_irq", "_rtclock_intr",
                        "_kernel_bootstrap", "_crypto_random_kmem_ctx_size", "_g_crypto_funcs"})
+    if rng:
+        needed.update(probe_umi_rng.SYMBOLS)
     symbols = {}
     for line in subprocess.check_output([nm, path], text=True).splitlines():
         fields = line.split()
         if not virt and len(fields) == 3 and fields[2] == "_umi26_irq_selftest":
             raise ValueError("virt-only kernel requires --virt-irq")
+        if virt and not rng and len(fields) == 3 and fields[2] == "_minicrypto_init":
+            raise ValueError("provider build requires --check-rng")
         if len(fields) == 3 and fields[2] in needed:
             require(fields[2] not in symbols, "duplicate symbol")
             symbols[fields[2]] = int(fields[0], 16)
@@ -275,6 +287,9 @@ def probe(path, nm, qemu, size, code, virt=False):
     result = ("virt only, GIC ready, 3 timer IRQs through rtclock_intr, kernel_bootstrap, "
               "stopped at crypto_random_kmem_ctx_size" if virt else
               "UMI layout, heartbeat 1 -> 4, stopped before GIC MMIO")
+    if rng:
+        result = ("virt only, 3 timer IRQs, provider self-tests and registration, kmem request, "
+                  "heartbeat queued, stopped before trust cache initialization (Image4 absent)")
     print(f"PASS {path.name} {size >> 20} MiB: EFI entry, 16K, kernel TTBR1, {result}")
 
 
@@ -285,8 +300,10 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--virt-irq", action="store_true", help="requires the separate virt test build")
+    parser.add_argument("--check-rng", action="store_true", help="verify the common provider in virt")
     opts = parser.parse_args()
     entry = secondary_code(opts.loader.read_bytes())
     for filename in ("direct.macho", "combined.macho"):
         for mib in (2047, 6335):
-            probe(opts.directory / filename, opts.nm, opts.qemu, mib << 20, entry, opts.virt_irq)
+            probe(opts.directory / filename, opts.nm, opts.qemu, mib << 20, entry,
+                  opts.virt_irq, opts.check_rng)

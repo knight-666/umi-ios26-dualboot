@@ -9,11 +9,13 @@ import subprocess
 import sys
 
 if __package__:
+    from .umi_rng_provider import build_provider
     from .ram_executable import standalone
     from .umi_touch import OBJECTS as TOUCH
     from .link_gaps import unresolved
     from .report_umi_xnu import EXTRA, arm64_kind
 else:
+    from umi_rng_provider import build_provider
     from ram_executable import standalone
     from umi_touch import OBJECTS as TOUCH
     from link_gaps import unresolved
@@ -143,7 +145,15 @@ def link(args):
             if not {"_umi_rpmh_vreg_enable", "_umi_touch_boost_enable"} <= set(refs.split()):
                 raise ValueError("missing UMI touch power calls")
     out = args.output.resolve()
+    if args.common_crypto and not args.ram_platform:
+        raise ValueError("the common provider is only for the RAM platform diagnostic")
     out.mkdir(exist_ok=False)
+    if args.common_crypto:
+        provider = build_provider(args.common_crypto, lab / "release", out / "provider")
+        if (len(provider) != 4 or any(arm64_kind(p) != 1 for p in provider)
+                or {p.name for p in provider} & {p.name for p in items}):
+            raise ValueError("incomplete or duplicate common provider")
+        items.extend(provider)
     manifest = out / "objects.list"
     manifest.write_text("".join(f"{p}\n" for p in items))
     core = out / "umi-core.o"
@@ -205,6 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--buttons", action="store_true", help="use build_umi_buttons.py outputs")
     parser.add_argument("--touch", action="store_true", help="include UMI touch, power and buttons")
     parser.add_argument("--ram-platform", type=Path, help="offline UMI platform object directory")
+    parser.add_argument("--common-crypto", type=Path, help="pinned common crypto/ source directory, offline only")
     try:
         sys.exit(link(parser.parse_args()))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

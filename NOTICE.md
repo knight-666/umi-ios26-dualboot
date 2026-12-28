@@ -36,6 +36,10 @@ Git 忽略规则只影响未跟踪文件。推送前按[贡献指南](CONTRIBUTI
 
 还要单独核对 [iOS 26 软件许可](https://www.apple.com/legal/sla/docs/iOS26_iPadOS26.pdf)和 [Xcode 与 Apple SDK 协议](https://www.apple.com/legal/sla/docs/xcode.pdf)中对设备、用途和再分发的限制。公开 XNU 源码的许可不会授予在小米手机上使用 iOS 的权利。移到本地也不能自动解决工具和 SDK 的使用许可问题。
 
+## 随机数服务实验
+
+[本地构建工具](tools/umi_rng_provider.py)引用 [HakiOS common 的 crypto 目录](https://github.com/oosexgang/hakios-xnu-kernel/tree/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/crypto)。仓库收录文件名和版本校验值，不包含该目录的源码或生成的对象。使用前请核对[上游说明](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/NOTICE.md)。
+
 ## 参考项目的发布方式
 
 [小米 10 项目](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/LICENSE)按目录标注许可。[darwin 分支](https://github.com/oosexgang/hakios-xnu-kernel/blob/f52ccab49d3ac6e22d2eed7f984e6f76984ef154/tools/check-publishable.sh)另有公开前检查。本项目借鉴这两点。[小米 10 至尊版](https://github.com/ClEirayiya/MI10U-ios26/tree/d7ed7c3eb49ef293559cb31c5b78ede7ccd3a3a0f90537cc04be37140a5fc582)和 [K30 Pro](https://github.com/luuu20309/k30pro-ios26-port/tree/9020f21808e24717cfff3506981632241d4b81c6)的说明都区分了适配资料与闭源镜像。其他项目公开的文件仍需逐一核实授权。
