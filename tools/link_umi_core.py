@@ -9,9 +9,11 @@ import subprocess
 import sys
 
 if __package__:
+    from .umi_touch import OBJECTS as TOUCH
     from .link_gaps import unresolved
     from .report_umi_xnu import EXTRA, arm64_kind
 else:
+    from umi_touch import OBJECTS as TOUCH
     from link_gaps import unresolved
     from report_umi_xnu import EXTRA, arm64_kind
 
@@ -53,14 +55,18 @@ def linker_options(build):
     return args
 
 
-def with_buttons(paths, build, board):
+def with_buttons(paths, build, board, touch=False):
     original = build / "bsd/RELEASE/bsd_init.o"
-    if paths.count(original) != 1 or any(p.name == "umi26_buttons.o" for p in paths):
-        raise ValueError("expected one original BSD init and no prior buttons object")
-    return [board / "bsd_init.o" if p == original else p for p in paths] + [board / "umi26_buttons.o"]
+    if paths.count(original) != 1 or any(p.name in ("umi26_buttons.o", *TOUCH) for p in paths):
+        raise ValueError("expected one original BSD init and no prior UMI input drivers")
+    result = [board / "bsd_init.o" if p == original else p for p in paths]
+    result.append(board / "umi26_buttons.o")
+    if touch:
+        result.extend(board / name for name in TOUCH)
+    return result
 
 
-def inputs(lab, build, source, board, runtime, buttons=False):
+def inputs(lab, build, source, board, runtime, buttons=False, touch=False):
     paths = [Path(line) for line in source.read_text().splitlines()]
     if not paths or any(not p.is_absolute() or not p.resolve().is_relative_to(lab) for p in paths):
         raise ValueError("expected a trusted local file list")
@@ -69,8 +75,8 @@ def inputs(lab, build, source, board, runtime, buttons=False):
         if paths.count(original) != 1:
             raise ValueError(f"expected one {name}")
         paths[paths.index(original)] = board / name
-    if buttons:
-        paths = with_buttons(paths, build, board)
+    if buttons or touch:
+        paths = with_buttons(paths, build, board, touch)
     paths.extend(build / name for name in EXTRA)
     paths.extend(runtime / name for name in RUNTIME)
     if (len({p.resolve() for p in paths}) != len(paths) or
@@ -88,11 +94,17 @@ def link(args):
     build = lab / "release/BUILD/obj/RELEASE_ARM64_UMI"
     flags = linker_options(build)
     board = args.board.resolve()
-    items = inputs(lab, build, args.filelist, board, args.runtime.resolve(), args.buttons)
-    if args.buttons:
+    items = inputs(lab, build, args.filelist, board, args.runtime.resolve(), args.buttons, args.touch)
+    if args.buttons or args.touch:
         refs = subprocess.check_output([args.nm, "-u", board / "bsd_init.o"], text=True)
         if "_umi26_buttons_start" not in refs.split():
             raise ValueError("BSD init does not reference the UMI buttons entry point")
+        if ("_umi26_touch_start" in refs.split()) != args.touch:
+            raise ValueError("touch selection does not match BSD startup")
+        if args.touch:
+            refs = subprocess.check_output([args.nm, "-u", board / "umi26_touch.o"], text=True)
+            if not {"_umi_rpmh_vreg_enable", "_umi_touch_boost_enable"} <= set(refs.split()):
+                raise ValueError("missing UMI touch power calls")
     out = args.output.resolve()
     out.mkdir(exist_ok=False)
     manifest = out / "objects.list"
@@ -109,9 +121,13 @@ def link(args):
     selectors = names & {"_darwin_board", "_hakios_board"}
     if len(selectors) != 1 or not {"__start", "_umi26_check_early", "_arm_vm_init"} <= names:
         raise ValueError("incomplete UMI kernel object")
-    if args.buttons and not {"_hakios_board", "_hakios_buttons_init", "_umi26_buttons_start",
+    if (args.buttons or args.touch) and not {"_hakios_board", "_hakios_buttons_init", "_umi26_buttons_start",
                              "_umi26_button_read", "_hakios_board_has"} <= names:
         raise ValueError("incomplete UMI button driver")
+    if args.touch and not {"_umi26_touch_start", "_umi_touch_init", "_umi26_touch_read",
+                           "_umi_rpmh_vreg_enable", "_umi_touch_boost_enable",
+                           "_hakios_spmi_lock", "_hakios_spmi_unlock"} <= names:
+        raise ValueError("incomplete UMI touch driver")
     print(f"Partial link: {len(items)} inputs, {core.stat().st_size} bytes, {selectors.pop()}. "
           "MH_OBJECT only; not bootable.", flush=True)
     reports = []
@@ -142,6 +158,7 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--buttons", action="store_true", help="use build_umi_buttons.py outputs")
+    parser.add_argument("--touch", action="store_true", help="include UMI touch, power and buttons")
     try:
         sys.exit(link(parser.parse_args()))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

@@ -4,6 +4,7 @@ import unittest
 
 from tools.link_umi_core import linker_options, profile, with_buttons
 from tools.build_umi_buttons import hook_bsd
+from tools.umi_touch import adapt
 
 
 class CoreLinkTests(unittest.TestCase):
@@ -34,6 +35,23 @@ class CoreLinkTests(unittest.TestCase):
                 with_buttons(bad, self.root, board)
         with self.assertRaises(ValueError):
             hook_bsd(b"\tbsd_utaskbootstrap();")
+
+    def test_touch_uses_button_bus_and_both_power_objects(self):
+        original = self.root / "bsd/RELEASE/bsd_init.o"
+        board = self.root / "board"
+        names = ["bsd_init.o", "umi26_buttons.o", "umi26_touch.o", "umi_rpmh.o", "umi_touch_boost.o"]
+        self.assertEqual(with_buttons([original], self.root, board, True),
+                         [board / name for name in names])
+        for name in names[1:]:
+            with self.assertRaises(ValueError):
+                with_buttons([original, self.root / name], self.root, board, True)
+
+    def test_touch_rejects_unrecognized_source_before_adapting(self):
+        source = self.root / "devices/xiaomi-mi-10/overlays/xnu/files/bsd/dev"
+        source.mkdir(parents=True)
+        (source / "umi_touch.c").write_text("unknown driver revision")
+        with self.assertRaisesRegex(ValueError, "unexpected UMI source"):
+            adapt(self.root)
 
     def test_fail_on_layout_changes(self):
         for flags in (self.base.replace("__start", "_test"), self.base.replace("all-kpi", "other"),

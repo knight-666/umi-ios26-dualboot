@@ -9,8 +9,10 @@ import sys
 import tempfile
 
 if __package__:
+    from . import umi_touch
     from .build_xnu_probe import ROOT, compile_board, compile_component
 else:
+    import umi_touch
     from build_xnu_probe import ROOT, compile_board, compile_component
 
 # xiongnemo/hakios-alioth27 7a72a4809f6b7bd17fe20ea57b1332deb6298a97
@@ -86,20 +88,27 @@ def test_model(source, tmp, inc):
         print(f"UMI button model: {name} passed")
 
 
-def hook_bsd(data):
+def hook_bsd(data, touch=False):
     if hashlib.sha256(data).hexdigest() != "2a326866ade7655e132f5e65145a6ac75067afc8525703394a43f49f62473be2":
         raise ValueError("expected XNU 12377.121.6 bsd_init.c")
     marker = b"\tbsd_utaskbootstrap();"
     if data.count(marker) != 1:
         raise ValueError("unexpected BSD startup layout")
-    return data.replace(marker, b"""\t{
+    calls = b"""\t{
         extern void umi26_buttons_start(void);
         umi26_buttons_start();
     }
-""" + marker)
+"""
+    if touch:
+        calls += b"""\t{
+        extern void umi26_touch_start(void);
+        umi26_touch_start();
+    }
+"""
+    return data.replace(marker, calls + marker)
 
 
-def build(source, tree, tmp):
+def build(source, tree, tmp, touch=None):
     stage(source, tmp)
     for name in ("umi26_board.c", "umi26_early.c"):
         compile_board(tmp, ROOT / "kernel" / name, tree, common=True)
@@ -117,19 +126,23 @@ def build(source, tree, tmp):
     (inc / "buttons.c").write_text(driver)
     compile_component(tmp, ROOT / "kernel/umi26_buttons.c", tree, inc, "umi26_board")
     startup = inc / "bsd_init.c"
-    startup.write_bytes(hook_bsd((tree / "bsd/kern/bsd_init.c").read_bytes()))
+    startup.write_bytes(hook_bsd((tree / "bsd/kern/bsd_init.c").read_bytes(), touch is not None))
     compile_component(tmp, startup, tree, inc, "bsd_init")
     test_model(source, tmp, inc)
+    if touch is not None:
+        umi_touch.build_touch(touch, tmp, tree, inc)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("alioth", "tree", "out"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--umi-touch", type=Path, help="pinned legacy Mi 10 source tree")
     args = parser.parse_args()
     args.out.mkdir()
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
-        build(args.alioth.resolve(), args.tree.resolve(), tmp)
-        for name in ("umi26_early.o", "umi26_board.o", "umi26_buttons.o", "bsd_init.o"):
+        build(args.alioth.resolve(), args.tree.resolve(), tmp, args.umi_touch)
+        names = ("umi26_early.o", "umi26_board.o", "umi26_buttons.o", "bsd_init.o")
+        for name in names + (umi_touch.OBJECTS if args.umi_touch else ()):
             shutil.copyfile(tmp / name, args.out / name)
