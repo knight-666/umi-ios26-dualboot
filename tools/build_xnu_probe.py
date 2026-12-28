@@ -67,8 +67,6 @@ def setup(xnu, tmp):
 
 def compile_board(tmp, src, tree, common=False):
     """Use the UMI kernel's generated header tree, without replaying build commands."""
-    obj = tree / "BUILD/obj"
-    config = obj / "RELEASE_ARM64_UMI/pexpert/RELEASE"
     board_dir = tree / "pexpert/arm"
     if common:
         # Supply both headers from this run's pinned common generator.
@@ -80,7 +78,16 @@ def compile_board(tmp, src, tree, common=False):
             shutil.copyfile(tmp / generated, board_dir / name)
         elif (board_dir / name).read_bytes() != (tmp / generated).read_bytes():
             raise ValueError(f"stale UMI board input: {name}")
-    record = json.loads((config / (src.stem + ".o.json")).read_text().strip().rstrip(","))
+    compile_component(tmp, src, tree, board_dir, src.stem)
+
+
+def compile_component(tmp, src, tree, board_dir, template):
+    """Compile a board component using only the selected UMI object's macros."""
+    obj = tree / "BUILD/obj"
+    bsd = template == "bsd_init"
+    subsystem = "bsd" if bsd else "pexpert"
+    config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
+    record = json.loads((config / (template + ".o.json")).read_text().strip().rstrip(","))
     args = record["arguments"]
     macros = []
     for i, arg in enumerate(args):
@@ -94,21 +101,25 @@ def compile_board(tmp, src, tree, common=False):
            ("SDKROOT", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH")}
     resource = Path(subprocess.check_output(["clang", "-print-resource-dir"], env=env,
                                             text=True).strip()).resolve()
-    includes = [board_dir, config, tree / "pexpert"]
-    includes += [obj / "EXPORT_HDRS" / part for part in
-                 ("pexpert", "osfmk", "bsd", "libkern", "iokit", "libsa", "security", "san")]
+    includes = [board_dir, config, tree / subsystem]
+    parts = ["pexpert", "osfmk", "bsd", "libkern", "iokit", "libsa", "security", "san"]
+    if bsd:
+        parts[:5] = ["bsd", "osfmk", "libkern", "iokit", "pexpert"]
+    includes += [obj / "EXPORT_HDRS" / part for part in parts]
     includes += [tree / "EXTERNAL_HEADERS"]
     deps = tmp / (src.stem + ".d")
+    # Upstream Clang does not recognize Apple's -Wxnu-typed-allocators pragma.
+    warnings = ["-Wno-error=unknown-warning-option"] if bsd else []
     subprocess.run(["clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",
-                    "-mgeneral-regs-only", "-Werror", "-include", config / "meta_features.h",
+                    "-mgeneral-regs-only", "-Werror", *warnings, "-include", config / "meta_features.h",
                     *macros, *("-I" + str(d) for d in includes), "-isystem", resource / "include",
                     "-MD", "-MF", deps, "-c", src, "-o", src.stem + ".o"],
                    cwd=tmp, env=env, check=True)
     # Reject unexpected resolved includes, even if an export is a symlink.
     allowed = (ROOT / "kernel", resource / "include", *includes)
     files = [Path(s).resolve() for s in deps.read_text().split()[1:] if s != "\\"]
-    if (src not in files or board_dir / "board.h" not in files or
+    if (src not in files or (not bsd and board_dir / "board.h" not in files) or
             (src.stem == "umi26_board" and board_dir / "board_table.h" not in files) or
             any(not any(f.is_relative_to(d) for d in allowed)
                                 or ".sdk/" in str(f).lower() for f in files)):

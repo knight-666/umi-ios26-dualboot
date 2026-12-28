@@ -2,7 +2,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.link_umi_core import linker_options, profile
+from tools.link_umi_core import linker_options, profile, with_buttons
+from tools.build_umi_buttons import hook_bsd
 
 
 class CoreLinkTests(unittest.TestCase):
@@ -20,6 +21,19 @@ class CoreLinkTests(unittest.TestCase):
         result = linker_options(self.root)
         for option, name in (("-alias_list", "all-alias.exp"), ("-exported_symbols_list", "all-kpi.exp")):
             self.assertEqual(Path(result[result.index(option) + 1]), self.root / name)
+
+    def test_buttons_require_matching_startup(self):
+        original = self.root / "bsd/RELEASE/bsd_init.o"
+        board = self.root / "board"
+        paths = [original, self.root / "other.o"]
+        self.assertEqual(with_buttons(paths, self.root, board),
+                         [board / "bsd_init.o", paths[1], board / "umi26_buttons.o"])
+        self.assertEqual(paths[0], original)
+        for bad in ([], [original, original], paths + [board / "umi26_buttons.o"]):
+            with self.assertRaises(ValueError):
+                with_buttons(bad, self.root, board)
+        with self.assertRaises(ValueError):
+            hook_bsd(b"\tbsd_utaskbootstrap();")
 
     def test_fail_on_layout_changes(self):
         for flags in (self.base.replace("__start", "_test"), self.base.replace("all-kpi", "other"),
