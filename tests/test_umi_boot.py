@@ -4,6 +4,7 @@ import struct
 import unittest
 
 from tools.check_umi_boot import trees
+from tools.check_umi_ram import interval, overlaps, ranges
 
 
 def sample():
@@ -18,6 +19,20 @@ def sample():
 
 
 class TreeTests(unittest.TestCase):
+    def test_ram_above_four_gib(self):
+        cells = (0, 0xffffc000, 0, 0x8000, 1, 0x4000, 0, 0x8000)
+        a, b = list(ranges(cells))
+        self.assertEqual(a, (0xffffc000, 0x100004000))
+        self.assertFalse(overlaps(a, b))
+        self.assertTrue(overlaps(a, interval(0x100000000, 0x4000)))
+        self.assertTrue(overlaps(b, interval(0x100004000, 1)))
+
+    def test_invalid_reservations(self):
+        for bad in ((), (1, 2, 3), (0, 0, 0, 0), (0, 0, 0, -1),
+                    (0xffffffff, 0xffffffff, 0, 2), (0, 1 << 32, 0, 1)):
+            with self.subTest(cells=bad), self.assertRaises(ValueError):
+                list(ranges(bad))
+
     def test_three_distinct_headers(self):
         self.assertEqual([len(b) for b in trees(BytesIO(sample()))], [40, 40, 40])
 

@@ -2,7 +2,7 @@
 
 **状态：链接未完成，没有可启动内核。** 实验用 [Apple xnu-12377.121.6](https://github.com/apple-oss-distributions/xnu/tree/ac9718fb1af618d5ce8678d0dc6e8a58f252216f) 交叉编译 ARM64。目标是研究 iOS 26.6.2。尚未证明这份公开源码、编译选项和配套库与 23G90 完全匹配。整个实验在电脑上完成。
 
-下文保留首次构建的输入和结果。最新的 [DriverKit 重编与链接复查](driverkit.md) 已替换旧的 IIG 产物，未解析符号减少至 203 个。
+下文保留首次构建的输入和结果。后续 [DriverKit 重编](driverkit.md) 替换了旧的 IIG 产物，未解析符号减少至 203 个。另见[独立内存映射实验](pmap.md)。
 
 ## 两个原始问题
 

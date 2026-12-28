@@ -18,7 +18,7 @@ CASES = (
 )
 
 
-def layout(data):
+def layout(data, data_region=b"__DATA"):
     magic, arch, _, kind, count, size = struct.unpack_from("<6I", data)
     if (magic, arch, kind) != (0xFEEDFACF, 0x0100000C, 2) or size + 32 > len(data):
         raise ValueError("expected a local ARM64 Mach-O executable")
@@ -41,15 +41,16 @@ def layout(data):
         elif cmd == 0x80000028:
             entry, = struct.unpack_from("<Q", data, offset + 8)
         offset += n
-    if (offset != size + 32 or b"__TEXT" not in regions or b"__DATA" not in regions or
+    if (offset != size + 32 or b"__TEXT" not in regions or data_region not in regions or
             entry is None or entry >= len(regions[b"__TEXT"][3]) or entry % 4):
         raise ValueError("missing test code, data or entry")
     return regions, regions[b"__TEXT"][0] + entry
 
 
-def run(regions, entry, case):
+def run(regions, entry, case, *args):
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE
     from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0
+    from unicorn.arm64_const import UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     for addr, size, prot, data in regions.values():
         cpu.mem_map(addr, size, prot)
@@ -59,6 +60,10 @@ def run(regions, entry, case):
     cpu.mem_map(stack, 0x10000, UC_PROT_READ | UC_PROT_WRITE)
     cpu.reg_write(UC_ARM64_REG_SP, stack + 0x10000)
     cpu.reg_write(UC_ARM64_REG_X0, case)
+    if len(args) > 3:
+        raise ValueError("at most four scalar arguments")
+    for register, value in zip((UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3), args):
+        cpu.reg_write(register, value)
     cpu.reg_write(UC_ARM64_REG_LR, stop)
     cpu.emu_start(entry, stop, count=500000)
     if cpu.reg_read(UC_ARM64_REG_PC) != stop:
