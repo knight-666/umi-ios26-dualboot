@@ -2,6 +2,8 @@
 
 **状态：链接未完成，没有可启动内核。** 实验用 [Apple xnu-12377.121.6](https://github.com/apple-oss-distributions/xnu/tree/ac9718fb1af618d5ce8678d0dc6e8a58f252216f) 交叉编译 ARM64。目标是研究 iOS 26.6.2。尚未证明这份公开源码、编译选项和配套库与 23G90 完全匹配。整个实验在电脑上完成。
 
+下文保留首次构建的输入和结果。最新的 [DriverKit 重编与链接复查](driverkit.md) 已替换旧的 IIG 产物，未解析符号减少至 203 个。
+
 ## 两个原始问题
 
 | 问题 | 参考项目的做法 | 本项目的验证 |
@@ -16,10 +18,10 @@
 3. 扩展配置把 [OSFMK 的 ARM64 公开源文件](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/conf/files.arm64)纳入清单，保留 PPL 与 SPTM 原有条件。骁龙不使用 Apple 专属的 CPU 寄存器调优。编译得到 `start.o` 中的 `__start`、`locore.o`、`cswitch.o`、`pcb.o` 等 16 个新增对象。未验证启动时的寄存器状态、物理地址、冷启动或恢复路径。
 4. 本轮清单共 1,006 项，实际得到 1,001 个 Mach-O ARM64 目标文件，已核对静态归档成员。使用新清单做诊断链接后，原有缺口减少 83 个，新增 9 个，剩 **315 个未解析符号**。诊断只统计现有输入，在缺少上述两项库时保留未解析符号错误。它不会产生可供手机启动的镜像。
 
-### 剩余缺口
+### 首次构建的缺口
 
 - `pmap.o` 在 [pmap.c](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap.c#L85-L89) 遇到缺少的 `arm64/ppl/sart.h`。同目录的 `uat.h` 也缺失。另有 `amcc_rorgn_ppl.c`、`amcc_rorgn_ppl_amcc.c`、`amcc_rorgn_common.c`、`amcc_rorgn_pv_ctrr.c` 四份源文件不在这份公开树内。需要匹配平台的内存管理和保护实现。
-- Linux 端 DriverKit 工具可取预生成的头文件，19 个 IIG 编译单元只有 2 个有对应的实现文件，其余为空。链接还缺 IOMemoryMap、IOUserClient、IOUserServer 等方法。应优先获取与源码相配的 IIG 生成结果、内核运行库和板级实现，再重新统计符号。目标文件数量不能换算成完成百分比。
+- 旧 Linux 工具拿到了预生成的头文件，19 个 IIG 编译单元中只有 2 个有对应的实现文件，其中仍含占位代码。其余为空。首次链接缺 IOMemoryMap、IOUserClient、IOUserServer 等方法。后续已通过 Xcode 重新生成这些文件。目标文件数量不能换算成完成百分比。
 - `--interfaces` 只导入八份逐个核对过的头文件。五份 TrustCache 头与 [Apple 旧版公开文件](https://github.com/apple-oss-distributions/xnu/tree/xnu-8796.121.2/EXTERNAL_HEADERS/TrustCache) 逐字节相同。另外三份提供前置声明和 Apple 公开的浏览器权限键名，涉及[宿主](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser-engine.host)、[渲染](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser-engine.rendering)、[网络](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser-engine.networking)和[网页内容](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser-engine.webcontent)。仅能验证编译，不能确认二进制兼容性。未导入第三方信任策略实现。
 
 ## 在已有 Linux 构建环境中复查

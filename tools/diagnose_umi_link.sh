@@ -15,7 +15,7 @@ export PATH="$XNUDEPS/host/bin:$PATH"
 export OBJROOT="$XNU_SRC/BUILD/obj" UMI_HOST_PUBLIC="$lab/host-pub.pem"
 "$lab/sign_linux_setup.py" --verify-all
 cd "$OBJROOT/RELEASE_ARM64_UMI"
-list="$lab/available.txt"
+list=${1:-"$lab/available.txt"}
 test -s "$list" && test -s .LDFLAGS || exit 1
 grep -q '/pexpert/RELEASE/umi26_board.o$' "$list"
 grep -q '/pexpert/RELEASE/umi26_early.o$' "$list"

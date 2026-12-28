@@ -54,17 +54,21 @@ def inventory(objroot, archive=None, filelist=None, ar="llvm-ar-18"):
                 if p not in extra:
                     print(p, file=f)
     if archive:
-        if not present or archive.suffix != ".a" or archive.exists():
-            raise ValueError("need objects and a new .a file")
-        with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
-            out = Path(tmp) / "objects.a"
-            subprocess.run([ar, "--format=darwin", "rcsD", out, *present], check=True)
-            names = subprocess.check_output([ar, "t", out], text=True).splitlines()
-            if Counter(names) != Counter(p.name for p in present):
-                raise ValueError("archive member mismatch")
-            out.rename(archive)
-        print("Diagnostic object archive only:", archive)
+        make_archive(present, archive, ar)
     return missing
+
+
+def make_archive(present, archive, ar):
+    if not present or archive.suffix != ".a" or archive.exists():
+        raise ValueError("need objects and a new .a file")
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        out = Path(tmp) / "objects.a"
+        subprocess.run([ar, "--format=darwin", "rcsD", out, *present], check=True)
+        names = subprocess.check_output([ar, "t", out], text=True).splitlines()
+        if Counter(names) != Counter(p.name for p in present):
+            raise ValueError("archive member mismatch")
+        out.rename(archive)
+    print("Diagnostic object archive only:", archive)
 
 
 def report(objroot):
