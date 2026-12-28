@@ -25,7 +25,7 @@ for def in iokit/DriverKit/*.iig iokit/Tests/TestServices/TestDextRematch.iig; d
         flags+=(--framework-name DriverKit)
     fi
     "$iig" "${flags[@]}" -- -Iiokit -Iosfmk -Ibsd -IEXTERNAL_HEADERS \
-        -isysroot "$sdk" -target arm64-apple-macos26.0 -x c++ -std=gnu++2b -D__IIG=1 -DDRIVERKIT_PRIVATE=1 \
+        -isysroot "$sdk" -x c++ -std=gnu++2b -D__IIG=1 -DDRIVERKIT_PRIVATE=1 \
         -DPRIVATE_WIFI_ONLY=1 -DXNU_PLATFORM_iPhoneOS
     test -s "$hdr" && test -s "$impl" || exit 1
     if [[ "$name" == TestDextRematch ]]; then
