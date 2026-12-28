@@ -86,12 +86,12 @@ def compile_board(tmp, src, tree, common=False):
     compile_component(tmp, src, tree, board_dir, src.stem)
 
 
-def compile_component(tmp, src, tree, board_dir, template):
+def compile_component(tmp, src, tree, board_dir, template, *, virt=False):
     """Compile a board component using only the selected UMI object's macros."""
     obj = tree / "BUILD/obj"
     bsd = template in ("bsd_init", "kern_mib")
     assembly = template == "start"
-    subsystem = "osfmk" if assembly else ("bsd" if bsd else "pexpert")
+    subsystem = "osfmk" if template in ("start", "machine_routines") else ("bsd" if bsd else "pexpert")
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
     record = json.loads((config / (template + ".o.json")).read_text().strip().rstrip(","))
     args = record["arguments"]
@@ -113,9 +113,13 @@ def compile_component(tmp, src, tree, board_dir, template):
         parts[:5] = ["bsd", "osfmk", "libkern", "iokit", "pexpert"]
     includes += [obj / "EXPORT_HDRS" / part for part in parts]
     includes += [tree / "EXTERNAL_HEADERS"]
+    if template == "machine_routines":
+        includes.append(tree / "osfmk/libsa")
     deps = tmp / (src.stem + ".d")
     # Upstream Clang does not recognize Apple's -Wxnu-typed-allocators pragma.
-    warnings = ["-Wno-error=unknown-warning-option"] if bsd else []
+    warnings = ["-Wno-error=unknown-warning-option"] if bsd or subsystem == "osfmk" else []
+    if virt:
+        macros.append("-DUMI26_QEMU_VIRT=1")
     if template == "kern_mib":
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")
@@ -129,7 +133,7 @@ def compile_component(tmp, src, tree, board_dir, template):
     # Reject unexpected resolved includes, even if an export is a symlink.
     allowed = (ROOT / "kernel", resource / "include", *includes)
     files = [Path(s).resolve() for s in deps.read_text().split()[1:] if s != "\\"]
-    if (src not in files or (not bsd and not assembly and board_dir / "board.h" not in files) or
+    if (src not in files or (subsystem == "pexpert" and board_dir / "board.h" not in files) or
             (src.stem == "umi26_board" and board_dir / "board_table.h" not in files) or
             any(not any(f.is_relative_to(d) for d in allowed)
                                 or ".sdk/" in str(f).lower() for f in files)):

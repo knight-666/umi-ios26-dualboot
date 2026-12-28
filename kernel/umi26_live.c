@@ -24,7 +24,7 @@ struct umi26_channel {
     volatile uint32_t used;
     uint32_t position;
     uint8_t rolled;
-    char lines[81];
+    char lines[97];
 };
 #define FIELD(f) __builtin_offsetof(struct umi26_channel, f)
 _Static_assert(FIELD(beat) == 8 && FIELD(stop) == 72 && FIELD(used) == 128, "live ABI");
@@ -32,12 +32,13 @@ _Static_assert(FIELD(beat) == 8 && FIELD(stop) == 72 && FIELD(used) == 128, "liv
 struct umi26_channel umi26_live __attribute__((aligned(64), used)) = {
     .magic = 0x214556494c554e58ULL, .version = 0x324556494c554e58ULL,
     .text = ADDRESS(lines), .length = ADDRESS(used),
-    .cursor = ADDRESS(position), .wrapped = ADDRESS(rolled), .capacity = 80,
+    .cursor = ADDRESS(position), .wrapped = ADDRESS(rolled), .capacity = 96,
     /* Exactly 16 bytes per milestone. Only publish the completed prefix. */
     .lines = "UMI: entry OK  \n"
              "UMI: MMU on    \n"
              "UMI: TTBR1 OK  \n"
              "UMI: RAM DT OK \n"
+             "UMI: GIC ready \n"
              "UMI: timer OK  \n",
 };
 
@@ -46,7 +47,7 @@ static thread_call_t pulse_call;
 void
 umi26_progress(unsigned stage)
 {
-    if (stage < 3 || stage > 5 || umi26_live.beat != stage - 1)
+    if (stage < 3 || stage > 6 || umi26_live.beat != stage - 1)
         __builtin_trap();
     umi26_live.used = stage * 16;
     publish_line(&umi26_live.used);
@@ -69,8 +70,8 @@ pulse(thread_call_param_t arg, thread_call_param_t unused)
     (void)unused;
     if (umi26_live.stop)
         return;
-    if (umi26_live.beat == 4) {
-        umi26_progress(5);
+    if (umi26_live.beat == 5) {
+        umi26_progress(6);
     } else {
         ++umi26_live.beat;
         publish_line(&umi26_live.beat);
@@ -81,6 +82,7 @@ pulse(thread_call_param_t arg, thread_call_param_t unused)
 static void
 start_pulse(void)
 {
+    if (umi26_live.beat != 5) __builtin_trap();
     pulse_call = thread_call_allocate(pulse, NULL);
     if (pulse_call == NULL)
         __builtin_trap();

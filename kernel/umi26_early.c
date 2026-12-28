@@ -57,13 +57,14 @@ umi26_check_early(const boot_args *a)
         v->v_rowBytes > (0x9e400000 - v->v_baseAddr) / 2340)
         return UMI26_BAD_DISPLAY;
     int bootcpu = -1, cpus = -1;
-    if (!PE_parse_boot_argn("bootcpu", &bootcpu, sizeof(bootcpu)) || bootcpu != 7 ||
+    if (!PE_parse_boot_argn("bootcpu", &bootcpu, sizeof(bootcpu)) ||
+        bootcpu != (int)(UMI26_AFFINITY >> 8) ||
         !PE_parse_boot_argn("cpus", &cpus, sizeof(cpus)) || cpus != 1)
         return UMI26_BAD_CPU;
 
-    /* Logical CPU 0 is the only advertised core. It is physical core 7. */
+    /* Logical CPU 0 is physical core 7 on UMI, or the only virt CPU. */
     DTEntry cpu, extra;
-    const uint32_t core = 0x700, logical = 0;
+    const uint32_t core = UMI26_AFFINITY, logical = 0;
     if (SecureDTLookupEntry(NULL, "/cpus/cpu0", &cpu) != kSuccess ||
         !matches(cpu, "reg", &core, sizeof(core)) ||
         !matches(cpu, "cpu-id", &logical, sizeof(logical)) ||
@@ -82,8 +83,8 @@ umi26_check_early(const boot_args *a)
     /* GICv3 offsets in /arm-io are relative to its physical I/O window. */
     /* The UMI reference DTBs put the Kona global clock controller at 1 MiB. */
     const uint64_t ranges[] = {0, 0x00100000, 0x3ff00000};
-    const uint64_t regs[] = {0x17a00000 - ranges[1], 0x10000,
-                             0x17a60000 - ranges[1], 0x100000};
+    const uint64_t regs[] = {UMI26_GIC_DIST - ranges[1], 0x10000,
+                             UMI26_GIC_RD - ranges[1], 0x100000};
     DTEntry io, gic;
     if (SecureDTLookupEntry(NULL, "/arm-io", &io) != kSuccess ||
         !matches(io, "ranges", ranges, sizeof(ranges)) ||

@@ -1,6 +1,7 @@
 /* Read-only checks for the generic SM8250 RAM experiment. */
 #ifndef UMI26_PLATFORM_H
 #define UMI26_PLATFORM_H
+#include "umi26_layout.h"
 #include <pexpert/device_tree.h>
 
 static inline bool
@@ -32,7 +33,8 @@ umi26_ram_io_ok(void)
     DTEntry bus, child, unexpected;
     OpaqueDTEntryIterator it;
     const uint64_t ranges[] = {0, 0x100000, 0x3ff00000};
-    const uint64_t regs[] = {0x17900000, 0x10000, 0x17960000, 0x100000};
+    const uint64_t regs[] = {UMI26_GIC_DIST - ranges[1], 0x10000,
+                             UMI26_GIC_RD - ranges[1], 0x100000};
     const uint32_t vendor = 0x17cb, device = 0x306;
     if (SecureDTLookupEntry(NULL, "/arm-io", &bus) != kSuccess ||
         !umi26_dt_value(bus, "device_type", "umi", 4) ||

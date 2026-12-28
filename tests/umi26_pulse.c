@@ -32,7 +32,7 @@ static void thread_call_enter_delayed(thread_call_t f, uint64_t deadline)
 
 static void log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 {
-    assert(!slide && live->heartbeat == 10);
+    assert(!slide && live->heartbeat == 11);
     assert(*(const uint32_t *)(uintptr_t)live->log_len == live->log_head);
     ++logs;
 }
@@ -48,6 +48,7 @@ int main(void)
     umi26_live.used = 32;
     umi26_progress(3);
     umi26_progress(4);
+    umi26_progress(5);
     start_pulse();
     for (now = 0; now <= 110; ++now) {
         if (now == 61) umi26_live.stop = 1;
@@ -57,13 +58,13 @@ int main(void)
         }
         memcpy(&snapshot, &umi26_live, sizeof(snapshot));
         assert(snapshot.magic == KERNEL_LIVE_MAGIC && snapshot.magic2 == KERNEL_LIVE_MAGIC2);
-        assert(snapshot.heartbeat == 4 + (now <= 60 ? now / 10 : 6));
-        assert(umi26_live.used == (now < 10 ? 64 : 80));
+        assert(snapshot.heartbeat == 5 + (now <= 60 ? now / 10 : 6));
+        assert(umi26_live.used == (now < 10 ? 80 : 96));
 #define READ_SYSREG(reg) now
 #define seconds_since(t) (now - (t))
 #include "watch_poll.inc"
         assert(status == (now < 110 ? 0 : OTHER_CPU_HUNG));
     }
-    assert(!pending && logs == 1 && writes == 11);
+    assert(!pending && logs == 1 && writes == 13);
     puts("PASS: six scheduled pulses, stop flag cancels rearm, loader sees 50s silence");
 }

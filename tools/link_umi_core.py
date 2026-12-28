@@ -99,6 +99,13 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         if paths.count(original) != 1 or any(p.name == "umi26_live.o" for p in paths):
             raise ValueError("expected the original cold boot entry")
         paths[paths.index(original)] = platform.resolve() / "start.o"
+        for original, replacement in (
+                (board / "umi26_early.o", "umi26_early.o"),
+                (build / "osfmk/RELEASE/machine_routines.o", "machine_routines.o"),
+                (build / "pexpert/RELEASE/pe_fiq.o", "umi26_irq.o")):
+            if paths.count(original) != 1:
+                raise ValueError(f"expected one original {original.name}")
+            paths[paths.index(original)] = platform.resolve() / replacement
         paths.append(platform.resolve() / "umi26_live.o")
         paths.append(platform.resolve() / "umi26_platform.o")
     paths.extend(build / name for name in EXTRA)

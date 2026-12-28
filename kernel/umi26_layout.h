@@ -11,6 +11,15 @@
 #define UMI26_VIRT_BASE 0xfffffff004000000ULL
 #define UMI26_PAGE_BYTES 0x4000ULL
 #define UMI26_DT_BYTES 0x10000ULL
+#ifdef UMI26_QEMU_VIRT
+#define UMI26_AFFINITY 0u
+#define UMI26_GIC_DIST 0x08000000ULL
+#define UMI26_GIC_RD 0x080a0000ULL
+#else
+#define UMI26_AFFINITY 0x700u
+#define UMI26_GIC_DIST 0x17a00000ULL
+#define UMI26_GIC_RD 0x17a60000ULL
+#endif
 
 /* The loader selects one 32 MiB-aligned region, including a log tail.
  * top is just past the boot arguments. Leave 64 MiB for early allocation. */

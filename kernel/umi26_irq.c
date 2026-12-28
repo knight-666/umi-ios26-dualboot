@@ -1,0 +1,131 @@
+/* UMI single-CPU RAM diagnostic. No device or interprocessor IRQ support. */
+#undef PEXPERT_KERNEL_PRIVATE
+#include <arm/cpu_internal.h>
+#include <arm/machine_routines.h>
+#include <arm/rtclock.h>
+#ifdef UMI26_QEMU_VIRT
+#include <kern/processor.h>
+#include <kern/thread.h>
+#endif
+#include <pexpert/arm64/board_config.h>
+#include "board.h"
+#include "umi26_layout.h"
+
+#if !defined(ARM64_BOARD_CONFIG_UMI) || !HAS_GIC_V3 || !ARM_ARCH_TIMER || USE_APPLEARMSMP
+#error "Expected generic UMI IRQ dispatch"
+#endif
+
+static uint32_t irq_read32(uintptr_t a) { return *(volatile uint32_t *)a; }
+static uint64_t irq_read64(uintptr_t a) { return *(volatile uint64_t *)a; }
+static void irq_write8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
+static void irq_write32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+static void irq_sync(void) { __asm__ volatile("dsb sy\n\tisb" ::: "memory"); }
+static uint64_t irq_ticks(void) { return __builtin_arm_rsr64("CNTVCT_EL0"); }
+#include "umi26_irq.h"
+
+volatile uint64_t umi26_irq_count;
+volatile uint32_t umi26_irq_stage;
+static bool split_eoi;
+extern void umi26_progress(unsigned stage);
+
+#ifdef UMI26_QEMU_VIRT
+/* Exercise the CPU's exception vectors before the rest of IOKit starts.
+ * This test is excluded from the UMI build. Never call it on a phone. */
+void
+umi26_irq_selftest(void)
+{
+    if (!(__builtin_arm_rsr64("DAIF") & 128) || umi26_irq_stage != 5)
+        __builtin_trap();
+    /* arm_init has installed the bootstrap thread, but the scheduler has
+     * not published it yet. IRQ time accounting needs the active thread. */
+    processor_t cpu = current_processor();
+    thread_t boot = current_thread();
+    if (!boot || cpu->active_thread) __builtin_trap();
+    /* The startup code still runs on the normal interrupt stack. Give
+     * exception entry its own stack until the diagnostic returns. */
+    static uint8_t irq_stack[32768] __attribute__((aligned(16384)));
+    cpu_data_t *cdp = getCpuDatap();
+    void *old_sp = cdp->istackptr;
+    vm_offset_t old_top = cdp->intstack_top;
+    cdp->istackptr = irq_stack + sizeof(irq_stack);
+    cdp->intstack_top = (vm_offset_t)cdp->istackptr;
+    cpu->active_thread = boot;
+    uint64_t deadline = __builtin_arm_rsr64("CNTV_CVAL_EL0");
+    for (unsigned i = 0; i < 3; ++i) {
+        uint64_t start = irq_ticks();
+        __builtin_arm_wsr64("CNTV_CVAL_EL0", start + 192000);
+        __builtin_arm_wsr64("CNTV_CTL_EL0", 1);
+        __asm__ volatile("isb\n\tmsr DAIFClr, #2\n\tisb" ::: "memory");
+        while (umi26_irq_count == i && irq_ticks() - start < 19200000) {}
+        __asm__ volatile("msr DAIFSet, #2\n\tisb" ::: "memory");
+        if (umi26_irq_count != i + 1 || irq_ticks() - start < 192000)
+            __builtin_trap();
+    }
+    __builtin_arm_wsr64("CNTV_CVAL_EL0", deadline);
+    irq_sync();
+    cpu->active_thread = NULL;
+    cdp->istackptr = old_sp;
+    cdp->intstack_top = old_top;
+}
+#endif
+
+static void
+umi26_handle_irq(void *target, void *ref, void *nub, int source)
+{
+    (void)target; (void)ref; (void)nub; (void)source;
+    uint64_t ack = __builtin_arm_rsr64("ICC_IAR1_EL1");
+    uint32_t id = ack & 0xffffff;
+    if (id >= 1020 && id <= 1023) return;
+    if (id == UMI26_VTIMER) {
+        getCpuDatap()->cpu_decrementer = -1;
+        rtclock_intr(TRUE);
+    }
+    irq_sync();
+    __builtin_arm_wsr64("ICC_EOIR1_EL1", ack);
+    if (split_eoi) {
+        __asm__ volatile("isb" ::: "memory");
+        __builtin_arm_wsr64("ICC_DIR_EL1", ack);
+    }
+    irq_sync();
+    if (id != UMI26_VTIMER) __builtin_trap();
+    ++umi26_irq_count;
+}
+
+void
+pe_init_fiq(void)
+{
+    uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");
+    if (umi26_irq_stage || (mpidr & 0xff00ffffffULL) != UMI26_AFFINITY ||
+        __builtin_arm_rsr64("CNTFRQ_EL0") != 19200000 ||
+        !(__builtin_arm_rsr64("ICC_SRE_EL1") & 1))
+        __builtin_trap();
+    umi26_irq_stage = 1;
+    uintptr_t dist = ml_io_map(UMI26_GIC_DIST, 0x10000);
+    uintptr_t rd = ml_io_map(UMI26_GIC_RD, UMI26_RD_BYTES);
+    uintptr_t frame;
+    if (!dist || !rd || !umi26_find_frame(rd, UMI26_AFFINITY, &frame))
+        __builtin_trap();
+    umi26_irq_stage = 2;
+#ifdef UMI26_QEMU_VIRT
+    /* A cold virt machine has no firmware core setting up the distributor. */
+    irq_write32(dist, irq_read32(dist) | UMI26_GICD_READY);
+    irq_sync();
+#endif
+    if (!umi26_wait_clear(dist, 1u << 31) ||
+        (irq_read32(dist) & UMI26_GICD_READY) != UMI26_GICD_READY)
+        __builtin_trap();
+    umi26_irq_stage = 3;
+    __builtin_arm_wsr64("CNTV_CTL_EL0", 2);
+    irq_sync();
+    split_eoi = (__builtin_arm_rsr64("ICC_CTLR_EL1") & 2) != 0;
+    ml_install_interrupt_handler(NULL, 0, NULL, umi26_handle_irq, NULL);
+    if (!umi26_enable_timer(frame)) __builtin_trap();
+    umi26_irq_stage = 4;
+    __builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
+    __builtin_arm_wsr64("ICC_IGRPEN1_EL1", 1);
+    irq_sync();
+    if (!(__builtin_arm_rsr64("ICC_IGRPEN1_EL1") & 1))
+        __builtin_trap();
+    umi26_irq_stage = 5;
+    umi26_progress(5);
+}

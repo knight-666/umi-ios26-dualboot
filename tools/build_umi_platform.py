@@ -57,7 +57,22 @@ def instrument(data):
     return text
 
 
-def build(tree, source, out):
+def virtual_timer(data):
+    if hashlib.sha256(data).hexdigest() != "a1eb04ef6e17b597fbfedc41ff84558dcda18768fdb4f59f0dda242f9267800e":
+        raise ValueError("unexpected UMI machine routines")
+    text = data.decode()
+    start = text.index("/* disable the physical timer")
+    end = text.index("\n}", start)
+    if text.count('"CNTP_CTL_EL0"') != 1 or "HAS_APPLE_GENERIC_TIMER" not in text[start:end]:
+        raise ValueError("unexpected physical timer access")
+    return text[:start] + """__asm__ volatile("isb" ::: "memory");
+#ifdef UMI26_QEMU_VIRT
+    extern void umi26_irq_selftest(void);
+    umi26_irq_selftest();
+#endif""" + text[end:]
+
+
+def build(tree, source, out, virt=False):
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
         inc = tmp / "include"
@@ -67,14 +82,20 @@ def build(tree, source, out):
         if hashlib.sha256(data).hexdigest() != PIN[header]:
             raise ValueError("unexpected board header")
         (inc / "board.h").write_bytes(data)
+        (inc / "machine_routines.c").write_text(virtual_timer(
+            (tree / "osfmk/arm64/machine_routines.c").read_bytes()))
+        compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
+        compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines", virt=virt)
+        for name in ("umi26_early.c", "umi26_platform.c"):
+            compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board", virt=virt)
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
-        compile_component(tmp, ROOT / "kernel/umi26_platform.c", tree, inc, "umi26_board")
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
         out.mkdir()
-        for name in ("umi26_platform.o", "kern_mib.o", "umi26_live.o", "start.o"):
+        for name in ("umi26_platform.o", "kern_mib.o", "umi26_live.o", "start.o",
+                     "umi26_irq.o", "machine_routines.o", "umi26_early.o"):
             shutil.copyfile(tmp / name, out / name)
 
 
@@ -82,5 +103,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("tree", "alioth", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--virt-irq", action="store_true", help="QEMU virt only, never for UMI")
     args = parser.parse_args()
-    build(args.tree.resolve(), args.alioth.resolve(), args.output)
+    build(args.tree.resolve(), args.alioth.resolve(), args.output, args.virt_irq)

@@ -1,6 +1,18 @@
 """Synthetic, single-CPU UMI-shaped device tree for the offline QEMU probe."""
 import os
 import struct
+import zlib
+
+
+def empty_bank():
+    """An empty CHRP options bank in guest RAM. No device variables."""
+    buf = bytearray(8192)
+    for offset, tag, name, length in ((0, 0x5a, b"nvram", 32), (32, 0x70, b"common", len(buf) - 32)):
+        struct.pack_into("<BxH12s", buf, offset, tag, length // 16, name)
+        buf[offset + 1] = (sum(buf[offset:offset + 16]) - 1) % 255 + 1
+    struct.pack_into("<I", buf, 20, 1)
+    struct.pack_into("<I", buf, 16, zlib.adler32(buf[20:]))
+    return bytes(buf)
 
 
 def node(name, values, *children):
@@ -19,19 +31,22 @@ def node(name, values, *children):
     return bytes(buf) + b"".join(children)
 
 
-def guest_tree(base, size):
-    # Single logical CPU, physical affinity 0x700. No phone identifiers.
+def guest_tree(base, size, virt=False):
+    # GIC offsets relative to the I/O window. No phone identifiers.
+    dist, rd = (0x07f00000, 0x07fa0000) if virt else (0x17900000, 0x17960000)
     cells = {"#address-cells": 2, "#size-cells": 2}
     chosen = node("chosen", {"dram-base": (base,), "dram-size": (size + 0x100000,),
+                             "nvram-proxy-data": empty_bank(), "nvram-bank-size": 8192,
+                             "nvram-bank-count": 1, "nvram-current-bank": 0,
                              "random-seed": os.urandom(256), "psci-method": "smc",
                              "darwin-board": "umi", "hakios-board": "umi"},
                   node("memory-map", {}))
-    cpu = node("cpu0", {"device_type": "cpu", "state": "running", "reg": 0x700, "cpu-id": 0,
+    cpu = node("cpu0", {"device_type": "cpu", "state": "running", "reg": 0 if virt else 0x700, "cpu-id": 0,
                         "timebase-frequency": (19200000,), "fixed-frequency": (19200000,),
                         "clock-frequency": (1800000000,), "bus-frequency": (100000000,),
                         "memory-frequency": (100000000,), "peripheral-frequency": (24000000,)})
     gic = node("gic", {"device_type": "interrupt-controller", "compatible": "arm,gic-v3",
-                       "reg": (0x17900000, 0x10000, 0x17960000, 0x100000)})
+                       "reg": (dist, 0x10000, rd, 0x100000)})
     bus = node("arm-io", {**cells, "device_type": "umi", "ranges": (0, 0x100000, 0x3ff00000)}, gic)
     return node("device-tree", {**cells, "platform-name": "umi"}, chosen,
                 node("cpus", {}, cpu), bus, node("defaults", {}), node("options", {}))

@@ -1,4 +1,4 @@
-"""Run a pinned EFI handoff and real XNU bootstrap in a CPU-only QEMU guest."""
+"""Run the XNU bootstrap in a CPU-only guest or a separate virt GICv3 test build."""
 import argparse
 from pathlib import Path
 import socket
@@ -21,6 +21,7 @@ LOAD = PHYS + 0x3000000
 ARGS = PHYS + 0x4000000 - 0x4000
 TREE = ARGS - 0x10000
 MAGIC = b"XNULIVE!"
+CHANNEL_BYTES = 137 + 96 + 1
 
 
 def require(condition, message):
@@ -28,7 +29,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def prepare(data, symbols, size, code):
+def prepare(data, symbols, size, code, virt=False):
     pc, entry = inspect(data, symbols)
     ram = bytearray(ARGS + 0x4000 - LOAD)
     offset = 32
@@ -42,20 +43,20 @@ def prepare(data, symbols, size, code):
             if span:
                 require(0 <= start <= TREE - LOAD - span, "segment outside simulated kernel window")
                 ram[start:start + length] = data[off:off + length]
-                if va <= live and live + 218 <= va + length:
+                if va <= live and live + CHANNEL_BYTES <= va + length:
                     backed = name.rstrip(b"\0") == b"__DATA" and prot == 3
         offset += n
     location = live - BASE + PHYS - LOAD
     require(backed and live % 64 == 0 and ram.count(MAGIC) == 1
             and ram.find(MAGIC) == location, "missing, ambiguous or misplaced heartbeat")
-    check_channel(ram[location:location + 218], live, 0)
-    tree = guest_tree(PHYS, size)
+    check_channel(ram[location:location + CHANNEL_BYTES], live, 0)
+    tree = guest_tree(PHYS, size, virt)
     require(len(tree) <= ARGS - TREE, "tree exceeds reservation")
     ram[TREE - LOAD:TREE - LOAD + len(tree)] = tree
     struct.pack_into("<HHIQQQQ", ram, ARGS - LOAD, 2, 2, 0, BASE, PHYS, size, ARGS + 16384)
     struct.pack_into("<6Q", ram, ARGS - LOAD + 40, 0x9c000000, 0, 4320, 1080, 2340, 32)
     struct.pack_into("<QI1024s", ram, ARGS - LOAD + 96, BASE + TREE - PHYS, len(tree),
-                     b"bootcpu=7 cpus=1")
+                     b"bootcpu=0 cpus=1" if virt else b"bootcpu=7 cpus=1")
     struct.pack_into("<QQ", ram, ARGS - LOAD + 0x470, 0, size)
     # Locate MSR SCTLR_EL1, X0 in the cold path, without changing any instructions.
     start = entry - BASE + PHYS - LOAD
@@ -73,10 +74,10 @@ def prepare(data, symbols, size, code):
 def check_channel(raw, live, stage):
     fields = struct.unpack_from("<12Q", raw)
     require(fields == (int.from_bytes(MAGIC, "little"), stage, live + 137, live + 128,
-                       live + 132, live + 136, 80, 0, 0, 0, 0x324556494c554e58, 0),
+                       live + 132, live + 136, 96, 0, 0, 0, 0x324556494c554e58, 0),
             "unexpected loader pointers or heartbeat")
     require(struct.unpack_from("<IIB", raw, 128) == (16 * stage, 0, 0)
-            and all(raw[137 + i * 16:153 + i * 16].endswith(b"\n") for i in range(5)),
+            and all(raw[137 + i * 16:153 + i * 16].endswith(b"\n") for i in range(6)),
             "invalid progress log")
 
 
@@ -152,7 +153,7 @@ def exercise(cpu, symbols, switch, size):
     cpu.run_to(switch)
     require(cpu.read(EFI + 0x2c200, 8) == struct.pack("<Q", 1) and cpu.reg(20) == ARGS,
             "EFI arrival or boot_args failed")
-    check_channel(cpu.read(live - BASE + PHYS, 218), live, 1)
+    check_channel(cpu.read(live - BASE + PHYS, CHANNEL_BYTES), live, 1)
     tcr = cpu.reg("TCR_EL1")
     require(not cpu.reg("SCTLR_EL1") & 1 and (tcr & 0xc03fc03f) == 0x40198019,
             "expected MMU off and 16K/39-bit regions")
@@ -167,7 +168,7 @@ def exercise(cpu, symbols, switch, size):
     cpu.run_to(target)
     require(cpu.reg("SCTLR_EL1") & 1 and cpu.reg(0) == BASE + ARGS - PHYS
             and cpu.reg(31) == stack, "MMU, virtual boot_args or stack failed")
-    check_channel(cpu.read(live, 218), live, 2)
+    check_channel(cpu.read(live, CHANNEL_BYTES), live, 2)
     require(cpu.packet("s").startswith("T05") and cpu.reg(32) == target + 4,
             "first virtual instruction failed")
     cpu.run_to(symbols["_PE_init_platform"])
@@ -184,33 +185,67 @@ def exercise(cpu, symbols, switch, size):
             cpu.read(symbols["_cpu_ttep"], 8) == struct.pack("<Q", final),
             "kernel did not install its own translation root")
     cpu.run_to(symbols["_sart_bootstrap"])
-    check_channel(cpu.read(live, 218), live, 3)
+    check_channel(cpu.read(live, CHANNEL_BYTES), live, 3)
     cpu.run_to(vm_return)
     require(cpu.reg("TTBR1_EL1") & 0xfffffffffffe == final, "unexpected root change")
-    check_channel(cpu.read(live, 218), live, 4)
-    # No SM8250 interrupt controller on this model. Stop BEFORE accessing it.
+    check_channel(cpu.read(live, CHANNEL_BYTES), live, 4)
+    # The CPU-only profile must stop before GIC MMIO.
     cpu.run_to(symbols["_pe_init_fiq"])
 
 
-def probe(path, nm, qemu, size, code):
+def exercise_irq(cpu, symbols):
+    def count():
+        return int.from_bytes(cpu.read(symbols["_umi26_irq_count"], 8), "little")
+
+    cpu.run_to(cpu.reg(30))
+    require(cpu.read(symbols["_umi26_irq_stage"], 4) == struct.pack("<I", 5), "GIC not ready")
+    live = symbols["_umi26_live"]
+    check_channel(cpu.read(live, CHANNEL_BYTES), live, 5)
+    cpu.run_to(symbols["_umi26_irq_selftest"])
+    for i in range(3):
+        cpu.run_to(symbols["_sleh_irq"])
+        cpu.run_to(symbols["_umi26_handle_irq"])
+        resume = cpu.reg(30)
+        cpu.run_to(symbols["_rtclock_intr"])
+        require(count() == i, "early or duplicate timer completion")
+        cpu.run_to(resume)
+        require(count() == i + 1, "timer handler did not finish")
+    cpu.run_to(symbols["_kernel_bootstrap"])
+    require(count() == 3, "unexpected additional interrupt")
+    check_channel(cpu.read(live, CHANNEL_BYTES), live, 5)
+    # The standalone image does not provide the late random service.
+    # Stop at the consumer's entry, before its first call to the provider.
+    cpu.run_to(symbols["_crypto_random_kmem_ctx_size"])
+    require(cpu.read(symbols["_g_crypto_funcs"], 8) == bytes(8),
+            "random provider state changed, review the next safe stop")
+
+
+def probe(path, nm, qemu, size, code, virt=False):
     needed = {"__start", "_start_first_cpu", "_umi26_live", "_arm_init", "_intstack_top",
               "_bootstrap_pagetables", "_PE_init_platform", "_ml_parse_cpu_topology",
               "_arm_vm_init", "_ml_enable_monitor", "_sart_bootstrap", "_cpu_ttep",
-              "_pe_init_fiq"}
+              "_pe_init_fiq", "_umi26_irq_stage", "_umi26_handle_irq", "_umi26_irq_count"}
+    if virt:
+        needed.update({"_umi26_irq_selftest", "_sleh_irq", "_rtclock_intr",
+                       "_kernel_bootstrap", "_crypto_random_kmem_ctx_size", "_g_crypto_funcs"})
     symbols = {}
     for line in subprocess.check_output([nm, path], text=True).splitlines():
         fields = line.split()
+        if not virt and len(fields) == 3 and fields[2] == "_umi26_irq_selftest":
+            raise ValueError("virt-only kernel requires --virt-irq")
         if len(fields) == 3 and fields[2] in needed:
             require(fields[2] not in symbols, "duplicate symbol")
             symbols[fields[2]] = int(fields[0], 16)
     require(symbols.keys() == needed, "missing startup symbol")
-    ram, efi, switch = prepare(path.read_bytes(), symbols, size, code)
+    ram, efi, switch = prepare(path.read_bytes(), symbols, size, code, virt)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "kernel").write_bytes(ram)
         (directory / "entry").write_bytes(efi)
-        args = [qemu, "-S", "-machine", "none", "-cpu",
-                "cortex-a76,mp-affinity=1792,cntfrq=19200000,has_el3=off,has_el2=off",
+        machine = "virt,gic-version=3" if virt else "none"
+        model = ("cortex-a76,cntfrq=19200000" if virt else
+                 "cortex-a76,mp-affinity=1792,cntfrq=19200000,has_el3=off,has_el2=off")
+        args = [qemu, "-S", "-machine", machine, "-cpu", model,
                 "-accel", "tcg", "-m", f"{(size + PHYS) >> 20}M",
                 "-nodefaults", "-display", "none", "-nic", "none",
                 "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu", "-gdb", "chardev:cpu",
@@ -233,10 +268,14 @@ def probe(path, nm, qemu, size, code):
                     guest = Guest(sock)
                     with guest.stream:
                         exercise(guest, symbols, switch, size)
+                        if virt:
+                            exercise_irq(guest, symbols)
             finally:
                 proc.kill()
-    print(f"PASS {path.name} {size >> 20} MiB: EFI entry, 16K bootstrap and kernel TTBR1, "
-          "heartbeat 1 -> 4, arm_vm_init returned, stopped at pe_init_fiq")
+    result = ("virt only, GIC ready, 3 timer IRQs through rtclock_intr, kernel_bootstrap, "
+              "stopped at crypto_random_kmem_ctx_size" if virt else
+              "UMI layout, heartbeat 1 -> 4, stopped before GIC MMIO")
+    print(f"PASS {path.name} {size >> 20} MiB: EFI entry, 16K, kernel TTBR1, {result}")
 
 
 if __name__ == "__main__":
@@ -245,8 +284,9 @@ if __name__ == "__main__":
     parser.add_argument("--loader", type=Path, required=True)
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--virt-irq", action="store_true", help="requires the separate virt test build")
     opts = parser.parse_args()
     entry = secondary_code(opts.loader.read_bytes())
     for filename in ("direct.macho", "combined.macho"):
         for mib in (2047, 6335):
-            probe(opts.directory / filename, opts.nm, opts.qemu, mib << 20, entry)
+            probe(opts.directory / filename, opts.nm, opts.qemu, mib << 20, entry, opts.virt_irq)
