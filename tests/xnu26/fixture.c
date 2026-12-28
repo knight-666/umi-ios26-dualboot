@@ -10,6 +10,13 @@
 #define psci_call(...) (__builtin_trap(), -1)
 static _Alignas(16384) uint8_t argument_page[16384];
 static _Alignas(8) uint8_t tree[4096];
+static unsigned tree_size;
+
+void *fixture_tree(unsigned *size)
+{
+    *size = tree_size;
+    return tree;
+}
 
 void *make_fixture(unsigned test)
 {
@@ -17,7 +24,14 @@ void *make_fixture(unsigned test)
     struct platform instance = platform_umi;
     if (test == 15) instance.gic_redist += 0x10000;
     const struct platform *plat = &instance;
-    const uint64_t phys_base = 0x100000000ULL, win_size = 0x80000000;
+    uint64_t phys_base = 0x100000000ULL, win_size = 0x80000000;
+    if (test == 23) phys_base += 0x4000;
+    if (test == 24) win_size -= 0x4000;
+    if (test == 25) phys_base = 0x9c000000, win_size = 0x10000000;
+    if (test == 26) phys_base = 0xee000000, win_size = 0x10000000;
+    if (test == 27) phys_base = 0xffffffff80000000ULL;
+    if (test == 28) phys_base = 0xf4000000ULL;
+    if (test == 29) phys_base = 0x8c000000, win_size = 0x10000000;
     const uint64_t top = phys_base + 0x4000000;
     const struct { uint64_t base, width, height, stride; } SCREEN = {
         plat->fb_base, 1080, 2340, test == 1 ? 1088 * 4 : 1080 * 4
@@ -53,8 +67,10 @@ void *make_fixture(unsigned test)
     dt_end(&w);
     dt_end(&w);
     if (w.depth || w.overflow) __builtin_trap();
-    ba->deviceTreeP = (uintptr_t)tree;
-    ba->deviceTreeLength = w.cur - tree;
+    const uint64_t dt_pa = top - PAGE_SIZE_MAX - 0x10000;
+    const uint64_t slide = phys_base - KERNEL_VIRT_BASE;
+    const uint32_t dt_len = tree_size = w.cur - tree;
+#include "publish_tree.inc"
     if (test == 2) ba->version = 1;
     if (test == 7) ba->video.v_rowBytes = 1024;
     if (test == 8) ba->commandLine[sizeof(line)-2] = '4';
@@ -62,5 +78,14 @@ void *make_fixture(unsigned test)
     if (test == 10) memset(ba->commandLine, 'x', sizeof(ba->commandLine));
     if (test == 11) ba->video.v_baseAddr = 0x9e3ffffc;
     if (test == 12) ba->commandLine[0] = 0;
+    if (test == 19) ba->deviceTreeP = dt_pa;
+    if (test == 20) ba->deviceTreeP += 0x4000;
+    if (test == 21) ba->deviceTreeLength = 0x10004;
+    if (test == 22) ba->topOfKernelData += 4;
+    if (test == 30) ba->virtBase -= 0x4000, ba->deviceTreeP -= 0x4000;
+    if (test == 31) ba->deviceTreeLength -= 1;
+    if (test == 32) ba->topOfKernelData = phys_base + 0x4000;
+    if (test == 33) ba->deviceTreeLength = 0;
+    if (test == 34) ba->deviceTreeP = UINT64_MAX;
     return ba;
 }

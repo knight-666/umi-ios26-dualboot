@@ -3,10 +3,11 @@
 #ifndef UMI26_H
 #define UMI26_H
 
-#define UMI26_LOG_BYTES 0x100000ULL
-#define UMI26_MAX_WINDOW 0x1f0000000ULL
-#define UMI26_DISPLAY_BASE 0x9c000000ULL
-#define UMI26_DISPLAY_BYTES 0x02400000ULL
+#include "umi26_layout.h"
+
+_Static_assert(PAYLOAD_BASE == UMI26_PAYLOAD_BASE, "UMI payload base");
+_Static_assert(PAYLOAD_MAX_SIZE == UMI26_PAYLOAD_BYTES, "UMI payload size");
+_Static_assert(PAGE_SIZE_MAX == UMI26_PAGE_BYTES, "UMI argument page");
 
 _Static_assert(BOOT_LINE_LENGTH == 1024, "26 command line");
 _Static_assert(sizeof(struct boot_args) == 1152, "26 boot_args");
@@ -73,23 +74,6 @@ static int
 umi26_cmdline_fits(uint32_t prefix, const char *extra)
 {
     return prefix < BOOT_LINE_LENGTH && str_len(extra) < BOOT_LINE_LENGTH - prefix;
-}
-
-/* Bound the complete memory claim before subtracting the panic-log tail.
- * top, the first free byte, already includes the DT and boot argument page. */
-static int
-umi26_window_ok(uint64_t base, uint64_t size, uint64_t top)
-{
-    const uint64_t reserve = UMI26_LOG_BYTES + 0x4000000ULL;
-    if (!base || size < reserve || size > UMI26_MAX_WINDOW ||
-        base > ~(uint64_t)0 - size || top <= base || top - base > size - reserve)
-        return 0;
-    if (base < PAYLOAD_BASE + PAYLOAD_MAX_SIZE && base + size > PAYLOAD_BASE)
-        return 0;
-    if (base < UMI26_DISPLAY_BASE + UMI26_DISPLAY_BYTES &&
-        base + size > UMI26_DISPLAY_BASE)
-        return 0;
-    return 1;
 }
 
 #endif

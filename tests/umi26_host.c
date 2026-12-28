@@ -201,6 +201,14 @@ static void test_bounds(void)
     const uint64_t base = 0x100000000ULL, size = 0x80000000ULL;
     uint64_t end = base + size - UMI26_LOG_BYTES - 0x4000000ULL;
     assert(umi26_window_ok(base, size, end));
+    const uint64_t tree = UMI26_VIRT_BASE + end - base - 0x14000ULL;
+    const uint64_t usable = size - UMI26_LOG_BYTES;
+    assert(umi26_layout_ok(base, usable, end, UMI26_VIRT_BASE, tree, 0x10000));
+    assert(!umi26_layout_ok(base, usable, end, UMI26_VIRT_BASE, tree, 0x10004));
+    assert(!umi26_layout_ok(base, usable, end, UMI26_VIRT_BASE, tree + 4, 8));
+    assert(!umi26_layout_ok(base, size, end, UMI26_VIRT_BASE, tree, 8));
+    assert(!umi26_layout_ok(base, UINT64_MAX, end, UMI26_VIRT_BASE, tree, 8));
+    assert(!umi26_window_ok(base, size, end + 0x4000));
     assert(!umi26_window_ok(base, size, end+1));
     assert(!umi26_window_ok(UINT64_MAX-4, size, UINT64_MAX));
     assert(!umi26_window_ok(0xb0000000, size, 0xc0000000));

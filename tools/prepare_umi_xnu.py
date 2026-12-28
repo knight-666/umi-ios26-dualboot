@@ -122,7 +122,7 @@ def configure(src):
              f"appendBytes(&{value}, sizeof({value}))")
 
     arm = src / "pexpert/arm"
-    for name in ("umi26_early.c", "umi26_early.h", "umi26_board.c"):
+    for name in ("umi26_early.c", "umi26_early.h", "umi26_board.c", "umi26_layout.h"):
         (arm / name).write_text((ROOT / "kernel" / name).read_text())
     anchor = "pexpert/arm/pe_bootargs.c"
     edit(src / "pexpert/conf/files.arm64", anchor,

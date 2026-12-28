@@ -18,6 +18,21 @@
 | [sysctl_load_devicetree_entries](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/kern/kern_mib.c#L753) | `ml_device_is_prod_fused` | 真实硬件的生产状态，不能靠机型推断 |
 | [pmap_bootstrap](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap.c#L2333-L2337) | `sart_bootstrap` | 设备访问内存的限制、平台数据和启动时序 |
 
+## 对照实际归档与导出表
+
+用 LLVM 20 的 llvm-nm 读取上述 1,003 个成员组成的诊断归档，逐项比对链接日志与同次构建的 `all-kpi.exp`。三个直接引用分别出现在 `arm_vm_init.o`、`kern_mib.o`、`pmap.o`。其他 67 个名字都在导出清单中，其中 65 个来自 `config/Private.arm64.exports`，另两个来自 `config/Private.exports`。没有证据表明外部驱动不需要这些接口，保留全部缺口。
+
+[darwin 分支](https://github.com/oosexgang/hakios-xnu-kernel/blob/f52ccab49d3ac6e22d2eed7f984e6f76984ef154/arch/arm64/kernel/ppl/sart.h)与 [K60 Pro](https://github.com/1527183723/k60pro-ios26-adaptation/blob/f819a695aef99f453ba3bfaa92d16bc39bae6ae5/xnu/files/osfmk/arm64/ppl/sart.h)在相应版本中把 sart_bootstrap 留空。这个处理没有提供小米 10 的设备内存访问限制或初始化顺序的证据，本项目继续保留未解析引用。
+
+完成[使用内核头文件的板级测试](xnu-probe.md)后，可从仓库根目录复核。将 `LOG`、`ARCHIVE` 和 `TREE` 分别指向同一轮诊断的 link.log、umi26-pmap-diagnostic.a 及其 XNU 工作树。
+
+```sh
+python3 tools/check_link_inputs.py "$LOG" "$ARCHIVE" \
+  "$TREE/BUILD/obj/RELEASE_ARM64_UMI/all-kpi.exp" out/xnu26-probe/kernel-headers
+```
+
+新编译的两个板级对象合计保留原有 6 个全局定义，引用的 8 个不同名字都能由新对象或归档其余成员提供。这里只核对符号名称，未重新链接整个内核，也未验证调用约定或驱动行为。
+
 ## 这个对象的局限
 
 [构建工具](../tools/build_umi_pmap.py)从已核对摘要的 XNU 12377.121.6 建立单独的临时副本。它把[两行缺失的头文件引用](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap.c#L87-L88)替换为[实验性接口](../kernel/umi26_pmap.inc)，保留原函数体和硬件调用。缺少真实的 sart.h、uat.h，外部声明基于当前调用方式，参数、返回值和二进制兼容性都未获平台方确认。新目录中检查了 `sart_bootstrap` 仍为未定义外部引用。常规构建仍缺这两份头文件和四份 AMCC 源文件。

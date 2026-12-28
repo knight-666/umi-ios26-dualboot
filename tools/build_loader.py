@@ -40,6 +40,7 @@ def stage(umi, darwin, tmp):
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
     for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
+    (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
 
 
 def between(text, left, right):

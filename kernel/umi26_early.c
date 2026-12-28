@@ -8,6 +8,7 @@
 #include <libkern/libkern.h>
 #endif
 #include "umi26_early.h"
+#include "umi26_layout.h"
 #include "board.h"
 
 _Static_assert(sizeof(boot_args) == 1152, "unexpected XNU boot_args size");
@@ -32,6 +33,10 @@ umi26_check_early(const boot_args *a)
     unsigned end = 0;
     while (end < sizeof(a->CommandLine) && a->CommandLine[end]) ++end;
     if (end == sizeof(a->CommandLine)) return UMI26_BAD_ABI;
+    if (a->memSize != a->memSizeActual ||
+        !umi26_layout_ok(a->physBase, a->memSize, a->topOfKernelData, a->virtBase,
+                         (uint64_t)a->deviceTreeP, a->deviceTreeLength))
+        return UMI26_BAD_RAM;
     if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
         !matches(chosen, "darwin-board", "umi", 4) ||
         !matches(chosen, "hakios-board", "umi", 4))
@@ -41,15 +46,7 @@ umi26_check_early(const boot_args *a)
         return UMI26_BAD_BOARD;
     if (!matches(chosen, "psci-method", "smc", 4)) return UMI26_BAD_PSCI;
 
-    /* The loader keeps 1 MiB for diagnostics at the end of the claimed window. */
-    const uint64_t reserved = 0x100000;
-    if (!a->physBase || a->memSize != a->memSizeActual || a->memSize < 0x4000000 ||
-        a->memSize > 0x1f0000000ULL - reserved ||
-        a->physBase > UINT64_MAX - a->memSize - reserved ||
-        a->topOfKernelData <= a->physBase ||
-        a->topOfKernelData - a->physBase > a->memSize - 0x4000000)
-        return UMI26_BAD_RAM;
-    uint64_t window = a->memSize + reserved;
+    uint64_t window = a->memSize + UMI26_LOG_BYTES;
     if (!matches(chosen, "dram-base", &a->physBase, sizeof(a->physBase)) ||
         !matches(chosen, "dram-size", &window, sizeof(window)))
         return UMI26_BAD_RAM;

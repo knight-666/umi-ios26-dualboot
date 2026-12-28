@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from tools import link_gaps
+from tools import check_link_inputs, link_gaps
 from tools.rebuild_driverkit import unpack
 
 
@@ -67,3 +67,27 @@ class DriverKitTests(unittest.TestCase):
         log.write_text("Undefined symbols for architecture arm64:\n")
         with self.assertRaises(ValueError):
             link_gaps.unresolved(log)
+
+    def test_compare_archive_and_exports(self):
+        gaps = {"_a": (False, ["a.o"]), "_b": (True, [])}
+        refs = {"_a": {"a.o"}}
+        self.assertEqual(check_link_inputs.reconcile(gaps, refs, {}, {"_b"}),
+                         {"object": 1, "export only": 1})
+        for imports, defs, exports in ((refs, {}, set()), ({}, {}, {"_b"}),
+                                       (refs, {"_a": {"new.o"}}, {"_b"})):
+            with self.assertRaises(ValueError):
+                check_link_inputs.reconcile(gaps, imports, defs, exports)
+
+    def test_replacement_dependencies(self):
+        refs = {"_umi26_check_early": {"pe_init.o"}}
+        defs = {"_umi26_check_early": {"board.o"}, "_helper": {"common.o"}}
+        board = {"board.o": ({"_helper": {"board.o"}}, {"_umi26_check_early": {"board.o"}})}
+        self.assertEqual(check_link_inputs.check_board(refs, defs, board), (1, 1))
+        with self.assertRaises(ValueError):
+            check_link_inputs.check_board({}, defs, board)
+        defs.pop("_helper")
+        with self.assertRaises(ValueError):
+            check_link_inputs.check_board(refs, defs, board)
+        defs["_other"] = {"board.o"}
+        with self.assertRaises(ValueError):
+            check_link_inputs.check_board(refs, defs, board)

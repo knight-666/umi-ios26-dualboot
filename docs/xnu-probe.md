@@ -21,7 +21,26 @@ python3 tools/build_xnu_probe.py --umi ../umi --darwin ../darwin --xnu ../xnu-12
 python3 tools/run_xnu_probe.py
 ```
 
-第一个命令在 `out/xnu26-probe/` 生成 ARM64 目标文件和本地测试程序。第二个命令为每组输入重新建立模拟环境。通过条件是正常行宽、带填充行宽都通过，另外 17 组异常数据均返回预期的错误码。测试覆盖旧启动参数、缺失或冲突的机型名称、错误的 PSCI 调用方式、内存不一致、显示越界、CPU 编号、核心数量、时钟和 GIC 区域。这里的执行入口是测试函数，无法根据结果判断 iOS 能否启动。
+第一个命令在 `out/xnu26-probe/` 生成 ARM64 目标文件和本地测试程序。第二个命令为每组输入重新建立模拟环境。35 组测试中 4 组合法样本通过，31 组异常样本均返回预期错误码。测试覆盖机型、PSCI、显示、CPU、计时器、GIC 和内存布局。
+
+## 启动器如何交出设备树
+
+[小米 10 启动器](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L3251-L3255)给设备树留出 64 KiB，后面是 16 KiB 启动参数页，然后才是空闲内存。[写入参数的地址](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L3793-L3796)是虚拟地址。此前的模拟样本直接提供测试数组的地址，无法发现地址换算错误。
+
+现在[两端共用的检查](../kernel/umi26_layout.h)根据第一处空闲物理地址反推设备树的位置，核对 32 MiB 内存窗口对齐、16 KiB 页、1 MiB 日志保留区、地址溢出、显示与加载区重叠。规则仅适用于本项目固定版本的 RAM 启动器。启动器在交接前拦截不一致的布局。内核侧的检查仍在 SecureDTInit 之后记录结果，不提供故障恢复。
+
+测试使用启动器的地址赋值语句。模拟器另向设备树解析器提供有效的本地数据，避免用故意填错的地址访问内存。两种构建都运行本项目的 `umi26_board.c`。没有建立真实页表，也没有确认真机的可用内存区域。
+
+## 用内核构建目录复核
+
+可选步骤需要[首次构建](xnu-native.md)保留的 UMI 目录和 LLVM 20。将 LLVM 20 的工具放入 PATH，`TREE` 指向包含 `BUILD/obj` 的本地 XNU 工作树。板级编译只提取两份本机编译记录里的宏定义和取消定义，使用生成的内核头文件与 Clang 内置头文件。不会执行记录中的命令。其他测试组件仍使用独立测试环境。
+
+```sh
+python3 tools/build_xnu_probe.py --umi ../umi --darwin ../darwin --xnu ../xnu-12377.121.6 --kernel-headers "$TREE"
+python3 tools/run_xnu_probe.py --kernel-headers
+```
+
+本次两种构建均通过相同的 35 组测试。第二种构建分别检查了启动检查代码的 207 个编译输入和板级代码的 206 个编译输入，未发现 SDK 路径。该结果只涉及这两个编译单元。测试环境的栈检查失败会终止模拟执行。两种输出分目录保存，不能用于 Fastboot。
 
 如本地已有匹配的原厂 Android v2 格式 boot.img，可用以下命令独立核对硬件。需要 `fdtget`，不要求连接手机。
 

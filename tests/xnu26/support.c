@@ -1,5 +1,8 @@
 /* Only the C library operations used by the isolated tests. */
 struct probe_state PE_state;
+/* Test runtime only. A failed compiler-generated stack check traps in Unicorn. */
+uintptr_t __stack_chk_guard = 0x24173568ace92000ULL;
+void __stack_chk_fail(void) { __builtin_trap(); }
 void *memcpy(void *dst, const void *src, size_t n)
 {
     unsigned char *p = dst;

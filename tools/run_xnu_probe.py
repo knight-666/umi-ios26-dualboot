@@ -1,4 +1,5 @@
 """Run only the local, standalone ARM64 UMI component test in Unicorn."""
+import argparse
 from pathlib import Path
 import struct
 
@@ -15,6 +16,14 @@ CASES = (
     ("wrong physical core", 6), ("second core in diagnostic mode", 6),
     ("wrong GIC redistributor", 7), ("zero timer frequency", 8),
     ("shifted I/O base", 7), ("different timer frequency", 8),
+    ("physical DT address instead of virtual", 4), ("DT shifted by one page", 4),
+    ("DT overlaps arguments", 4), ("misaligned first free byte", 4),
+    ("misaligned RAM base", 4), ("misaligned RAM claim", 4),
+    ("display region overlap", 4), ("payload region overlap", 4),
+    ("RAM wraps at 64 bits", 4), ("RAM starts after payload", 0),
+    ("RAM ends at display base", 0), ("shifted virtual base and DT", 4),
+    ("partial DT word", 4), ("no space for DT", 4), ("empty DT", 1),
+    ("DT at address limit", 4),
 )
 
 
@@ -72,7 +81,11 @@ def run(regions, entry, case, *args):
 
 
 def main():
-    regions, entry = layout(BINARY.read_bytes())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kernel-headers", action="store_true", help="run the kernel-header variant")
+    args = parser.parse_args()
+    binary = BINARY.parent / "kernel-headers" / BINARY.name if args.kernel_headers else BINARY
+    regions, entry = layout(binary.read_bytes())
     for case, (name, expected) in enumerate(CASES):
         actual = run(regions, entry, case)
         if actual != expected:
