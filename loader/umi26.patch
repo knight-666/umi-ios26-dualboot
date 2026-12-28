@@ -107,7 +107,7 @@
 -		load_payload_from_volume();
 -	}
 -	print("== XNULOADER v3 ==\n");
-+	print("== UMI26 1024 RAM MENU ZH-03 ==\n");
++	print("== UMI26 1024 RAM MENU ZH-04 ==\n");
 @@ -4844,2 +4880,5 @@
 -	if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP)) || GOP->mode == NULL ||
 -	    GOP->mode->info == NULL || GOP->mode->fb_base == 0) {
@@ -116,7 +116,7 @@
 +	    !umi26_display_ok(GOP->mode->fb_base, GOP->mode->fb_size, GOP->mode->info->width,
 +	                      GOP->mode->info->height, GOP->mode->info->pixels_per_scanline,
 +	                      GOP->mode->info->pixel_format)) {
-@@ -4874,15 +4913,12 @@
+@@ -4874,15 +4913,13 @@
 -	int have_payload = parse_payload(&pi, 0);
 -	if (have_payload && (pi.usb_mode || pi.ufs_survey_driver != NULL)) {
 -#ifdef LOADER_UMI
@@ -134,6 +134,7 @@
 -		}
 +	if (!pi.usb_mode) {
 +		umi26_preview = 1;
++		umi26_snapshot = umi26_observe();
 +		umi_menu_open();
 +		while (umi26_preview_waiting()) {
 +			wdt_pet();
@@ -144,7 +145,7 @@
 +	}
 +	umi_ram_menu_mode = 1;
 +	if (usb_start()) {
-@@ -4891,13 +4927 @@
+@@ -4891,13 +4928 @@
 -		reboot();
 -	}
 -

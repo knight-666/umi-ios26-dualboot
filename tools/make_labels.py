@@ -5,7 +5,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # Text rendered as whole labels. The loader does not need a font or UTF-8 shaping.
 LABELS = [
-    ("version", "小米 10    ·    启动测试 03", 46, 550),
+    ("version", "小米 10    ·    启动测试 04", 46, 550),
+    ("core", "启动核心", 44, 500),
+    ("level", "运行级别", 44, 500),
+    ("page", "16K 分页", 44, 500),
+    ("ram", "连续内存", 44, 500),
+    ("yes", "支持", 46, 600),
+    ("no", "不支持", 46, 600),
+    ("unknown", "未知", 46, 550),
+    ("mib", "MiB", 44, 500),
     ("title", "选择启动系统", 116, 700),
     ("android", "安卓", 79, 650),
     ("current", "当前系统", 46, 500),

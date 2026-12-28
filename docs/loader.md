@@ -18,6 +18,19 @@
 
 中文标签在编译前排好版，启动时无需安卓字体。仓库中的 [标签数据](../loader/umi26_labels.h)由 [生成脚本](../tools/make_labels.py)使用 Noto Sans SC 可变字体渲染。普通编译无需 Pillow 或字体文件。修改文案时可用安装了 Pillow 的 Python 运行 `python tools/make_labels.py /path/to/NotoSansSC-VF.ttf`，随后重跑 C 测试和打包。标签只包含菜单文字的灰度图，不包含字体文件。
 
+## 第四版的硬件读数
+
+“启动测试 04”在菜单打开前读取一次[启动环境](../loader/umi26_observe.h)，只在屏幕上显示。保留第三版倒计时和按键行为。两版的启动引导代码、UEFI、设备树和初始内存盘逐字节一致。第四版已完成电脑端打包、菜单解析和模拟显示测试。
+
+| 屏幕项目 | 含义与局限 |
+| --- | --- |
+| 启动核心 | 按小米 10 设备树中的核心编号规则解释 MPIDR。未知编号显示“未知”。当前核心与计划运行内核的物理核心 7 可能不同 |
+| 运行级别 | CurrentEL 的级别值，仅代表菜单运行时的状态。不能由它推断内核交接后有哪些平台保护 |
+| 16K 分页 | 根据 [ID_AA64MMFR0_EL1 的 TGRAN16 字段](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/tools/sysreg)判断当前核心是否报告支持 16 KiB 页。0 为不支持，1 或 2 为支持，其他编码显示未知。没有切换页表 |
+| 连续内存 | 从一次 UEFI 内存图中选取常规内存，避开屏幕和加载区，对齐至 32 MiB，单段上限 7936 MiB。读取失败显示“未知”。没有合并内存段、申请页面或确认真实可分配量。此数值包含尚未减去的日志及启动保留空间 |
+
+该版没有尝试处理器切换或 XNU 启动。即使四项看起来正常，也需要另行验证目标核心、页表交接和驱动保护。异常情况应先记录画面，不要据此选择刷写位置。
+
 ## 菜单设计
 
 [打包工具](../tools/pack_menu.py)生成的 XNUP 数据只包含 `loader.efi` 和 `umi-ram-menu`。启动器按这个组合直接打开临时菜单，无需等待电脑发送 USB 命令。诊断包不启动加载器的 USB 命令通道。没有菜单标记时，入口会拒绝继续。它不会去磁盘搜索另一个系统。
@@ -62,9 +75,9 @@ MU="$HEADERS/Mu-Silicium"
 python3 tools/build_loader.py --umi ../umi --darwin ../darwin --headers "$HEADERS"
 python3 tools/pack_menu.py --umi ../umi --mu "$MU"
 python3 tools/build_loader.py --umi ../umi --darwin ../darwin \
-  --check-menu out/umi26-ram/menu.payload
+  --check-menu out/umi26-ram-04/menu.payload
 ```
 
-输出在 `out/umi26-ram/`。打包时核对 U 的打包脚本与引导代码、Mu 的打包脚本和 ramdisk、设备树和编译出的 208 字节引导代码。工具链版本差异可能触发拒绝，需先复核输入。UEFI 是本地构建，工具检查其 3 MiB 长度并打印摘要，不鉴定固件来源或设备兼容性。
+第四版输出在 `out/umi26-ram-04/`，保留第三版目录。打包时核对 U 的打包脚本与引导代码、Mu 的打包脚本和 ramdisk、设备树和编译出的 208 字节引导代码。工具链版本差异可能触发拒绝，需先复核输入。UEFI 是本地构建，工具检查其 3 MiB 长度并打印摘要，不鉴定固件来源或设备兼容性。
 
 第二步拆开 Android v1 格式的包，检查分段、解压结果、设备树及内嵌数据。第三步把实际的菜单数据交给 C 解析器。测试成功只说明电脑上的生成和读取过程一致。恢复测试、真机显示、系统卷存储和完整双启动仍未通过。

@@ -14,6 +14,8 @@
 
 在这条内存初始化路径中，应先弄清 ml_enable_monitor 的平台要求。设备请求检查只覆盖 sart_bootstrap 相关调研中的一部分。三个符号均未替换，保留原有链接错误。
 
+在这个版本的 XNU 中，[cpu.c](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm64/cpu.c#L1226-L1230) 的 NO_MONITOR 与设置 CPU 恢复入口的条件有关。[arm_vm_init.c](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm64/arm_vm_init.c#L2164-L2170) 仍调用 ml_enable_monitor。UMI 编译配置定义了前者，不能由此推断后者可省略。[第四版诊断菜单](loader.md)只能观察启动端的部分条件。
+
 ## 设备树和手机上看到了什么
 
 三份原厂 Kona 参考树在本次提取的直接映射、节点名、间接映射内容和 UFS 停用标记上结果一致。另有一份元数据条目已跳过。数字为每份树的结果，不把三份相加。

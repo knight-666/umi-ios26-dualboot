@@ -38,7 +38,7 @@ def stage(umi, darwin, tmp):
         (tmp / name).write_bytes(pinned(src / name))
     subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
-    for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h"):
+    for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_observe.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
 
@@ -85,7 +85,7 @@ def verify_efi(data):
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
-                 b"UMI26 1024 RAM MENU ZH-03"):
+                 b"UMI26 1024 RAM MENU ZH-04"):
         if word not in data:
             raise ValueError(f"missing expected loader string: {word!r}")
 
@@ -130,7 +130,7 @@ def build(tmp, headers):
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
     verify_efi(data)
-    out = ROOT / "out" / "umi26-ram"
+    out = ROOT / "out" / "umi26-ram-04"
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "loader.efi"
     dest.write_bytes(data)

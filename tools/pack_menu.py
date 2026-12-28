@@ -14,7 +14,7 @@ if __package__:
 else:
     from build_loader import ROOT, verify_efi
 
-OUT = ROOT / "out/umi26-ram"
+OUT = ROOT / "out/umi26-ram-04"
 FD_BASE, FD_SIZE, PAYLOAD_BASE = 0x9FC00000, 0x300000, 0xF0000000
 UMI_TOOLS = "devices/xiaomi-mi-10/tools"
 RES = "Mu-Silicium/Resources"

@@ -2,6 +2,7 @@
  * storage or console needed. SCREEN and GOP have passed umi26_display_ok. */
 #ifndef UMI26_DRAW_H
 #define UMI26_DRAW_H
+#include "umi26_observe.h"
 
 struct caption {
     uint16_t width, height, length;
@@ -53,6 +54,21 @@ umi26_label(unsigned x, unsigned mid, const struct caption *label, uint32_t fg, 
     return row == label->height && !col;
 }
 
+static void
+umi26_number(unsigned right, unsigned y, unsigned value, uint32_t fg, uint32_t bg)
+{
+    if (value > 9999) {
+        umi26_label(right - zh_unknown.width, y, &zh_unknown, fg, bg);
+        return;
+    }
+    do {
+        const struct caption *digit = zh_digits[value % 10];
+        right -= 40;
+        umi26_label(right, y, digit, fg, bg);
+        value /= 10;
+    } while (value);
+}
+
 /* Full redraw only on a selection or phase change. The timer band changes
  * once per second. Do not touch stride padding or read back display RAM. */
 static void
@@ -68,10 +84,25 @@ umi26_paint(unsigned seconds, int returning, int ios)
     const uint32_t accent = 0x77edc5, panel = 0x1a2937;
     if (full) {
         umi26_rect(0, 0, 1080, 2340, bg);
-        umi26_rect(92, 296, 30, 30, accent);
-        umi26_label(152, 311, &zh_version, accent, bg);
-        umi26_label(92, 492, &zh_title, light, bg);
-        umi26_rect(92, 658, 896, 3, panel);
+        umi26_rect(92, 150, 30, 30, accent);
+        umi26_label(152, 165, &zh_version, accent, bg);
+        umi26_label(92, 330, &zh_title, light, bg);
+        umi26_rect(92, 476, 896, 3, panel);
+        umi26_label(92, 554, &zh_core, dim, bg);
+        umi26_number(447, 554, umi26_snapshot.core, light, bg);
+        umi26_label(535, 554, &zh_level, dim, bg);
+        umi26_number(988, 554, umi26_snapshot.level, light, bg);
+        umi26_label(92, 674, &zh_page, dim, bg);
+        const struct caption *page = umi26_snapshot.granule == UMI26_UNKNOWN ? &zh_unknown :
+            (umi26_snapshot.granule ? &zh_yes : &zh_no);
+        umi26_label(447 - page->width, 674, page, page == &zh_yes ? accent : light, bg);
+        umi26_label(535, 674, &zh_ram, dim, bg);
+        if (umi26_snapshot.mib == UMI26_UNKNOWN) {
+            umi26_number(988, 674, UMI26_UNKNOWN, light, bg);
+        } else {
+            umi26_number(898, 674, umi26_snapshot.mib, light, bg);
+            umi26_label(988 - zh_mib.width, 674, &zh_mib, dim, bg);
+        }
         int highlight = ios && !returning;
         uint32_t android_bg = highlight ? panel : accent;
         uint32_t ios_bg = highlight ? accent : panel;

@@ -21,6 +21,7 @@ Git 忽略规则只影响未跟踪文件。推送前按[贡献指南](CONTRIBUTI
 - 2026-12-28 新增的 `kernel/umi26_dma.c` 和配套工具仅用于[设备编号分类实验](docs/umi-dma.md)。文中列明设备树规范、小米公开配置与本地测量的区别。未附原厂设备树、提取表或手机日志。
 - `devices/umi/` 在 2026-12-27 参照上述设备参数及 [darwin 分支的设备描述格式](https://github.com/oosexgang/hakios-xnu-kernel/blob/f52ccab49d3ac6e22d2eed7f984e6f76984ef154/NOTICE.md)编写。保留其[格式相关 MIT 声明](LICENSES/Darwin-MIT.txt)。该仓库不同目录使用不同许可。
 - `loader/umi26_labels.h` 是[菜单文字渲染结果](docs/loader.md)，使用 Noto Sans SC。仓库不包含字体文件。参见[字体许可](https://github.com/google/fonts/blob/main/ofl/notosanssc/OFL.txt)和 [OFL 使用说明](https://openfontlicense.org/ofl-faq/)。
+- 2026-12-28 更新第四版菜单文字，在小米 10 启动器中加入启动核心、运行级别、16 KiB 分页和内存图的只读观察。没有附带 UEFI 固件、设备内存图或打包结果。
 - `kernel/` 和 `tools/prepare_umi_xnu.py`、`tools/build_umi_pmap.py` 等对接 [Apple XNU 12377.121.6](https://github.com/apple-oss-distributions/xnu/tree/ac9718fb1af618d5ce8678d0dc6e8a58f252216f)。2026-12-27 至 28 的研究涉及早期启动、板级配置、编译及内存映射。脚本包含定位原代码的片段。对来自 XNU 的内容按原文件许可核对，不能把上游设备层的 MIT 推及 XNU 或整个 SDK。
 
 ### 涉及 XNU 时

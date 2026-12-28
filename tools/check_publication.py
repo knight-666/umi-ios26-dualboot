@@ -18,7 +18,10 @@ TEXT = {
     "LICENSES": {".txt"},
 }
 # Reviewed, pre-rendered menu captions. Review the source of any replacement.
-CAPTION_SHA = "19b557269318cdd0487db95d3374fb28ad56f0e7d17c11e6ef44707c58929daf"
+CAPTION_HASHES = {
+    "19b557269318cdd0487db95d3374fb28ad56f0e7d17c11e6ef44707c58929daf",  # Chinese menu 03
+    "c6bac13352ebc20da2a9c84bb636402837d0f28bf422dda4a192f54fa2d11ddf",  # Chinese menu 04
+}
 # Only the two workflows already in history are advisory. Never allow these
 # in the index, even if someone restores a byte-identical copy.
 LEGACY_UPLOADS = {"a12726064fb251178ae7e6c7b8b6372bb4329754", "009cff0d6aebfa799de115bac49ca896a64cefcb"}
@@ -56,7 +59,7 @@ def inspect(name, data, legacy_upload=False):
     if SENSITIVE.search(text):
         return "possible secret, identifier or local path"
     if name == "loader/umi26_labels.h":
-        if hashlib.sha256(data).hexdigest() != CAPTION_SHA:
+        if hashlib.sha256(data).hexdigest() not in CAPTION_HASHES:
             return "changed caption data requires review"
     elif BULK.search(text):
         return "possible embedded binary"

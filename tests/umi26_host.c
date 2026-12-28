@@ -94,12 +94,71 @@ static struct info { unsigned pixel_format; } info = {1};
 static struct mode { struct info *info; } mode = {&info};
 static struct gop { struct mode *mode; } gop = {&mode}, *GOP = &gop;
 static unsigned draws;
+static uint64_t test_level, test_affinity, test_mmfr;
+#define CurrentEL test_level
+#define MPIDR_EL1 test_affinity
+#define ID_AA64MMFR0_EL1 test_mmfr
+#define EfiConventionalMemory 7
+#define EFI_ERROR(x) ((x) != 0)
+typedef struct {
+    uint32_t type, pad;
+    uint64_t phys_start, virt_start, pages, attribute;
+} efi_memory_descriptor;
+static efi_memory_descriptor descriptors[3];
+static unsigned map_bad, map_reads;
+static int get_map(uint64_t *size, void *buf, uint64_t *key, uint64_t *stride, uint32_t *version)
+{
+    ++map_reads;
+    assert(*size >= 144);
+    *size = map_bad == 2 ? 143 : 144;
+    *stride = map_bad == 3 ? 0 : 48;
+    *version = map_bad == 4 ? 2 : 1;
+    *key = 1;
+    for (unsigned i = 0; i < 3; ++i)
+        memcpy((uint8_t *)buf + i * 48, &descriptors[i], sizeof(descriptors[i]));
+    return map_bad == 1;
+}
+static struct services { int (*get_memory_map)(uint64_t *, void *, uint64_t *, uint64_t *, uint32_t *); }
+    services = {get_map}, *BS = &services;
 static void clean_dcache(uint64_t start, uint64_t end)
 {
     assert(start >= SCREEN.base && start < end && end <= SCREEN.base + sizeof(pixels));
     ++draws;
 }
 #include "picker.inc"
+
+static void test_observe(void)
+{
+    test_level = 4;
+    test_affinity = 0x80000700;
+    test_mmfr = 1 << 20;
+    descriptors[0] = (efi_memory_descriptor){.type=2, .phys_start=0x100000000, .pages=0x200000};
+    descriptors[1] = (efi_memory_descriptor){.type=7, .phys_start=0xe0000000, .pages=0x20000};
+    struct umi26_observation sample = umi26_observe();
+    assert(sample.core == 7 && sample.level == 1 && sample.granule == 1 && sample.mib == 256);
+    descriptors[1].phys_start = 0x98000000;
+    descriptors[1].pages = 0x10000;
+    assert(umi26_observe_memory() == 128);
+    for (map_bad = 1; map_bad <= 4; ++map_bad) assert(umi26_observe_memory() == UMI26_UNKNOWN);
+    map_bad = 0;
+    descriptors[1].pages = UINT64_MAX;
+    assert(umi26_observe_memory() == UMI26_UNKNOWN);
+    descriptors[1].pages = 0x200000;
+    descriptors[1].phys_start = 0x100000000;
+    test_level = 0;
+    test_affinity = 0x100000000;
+    test_mmfr = 15 << 20;
+    sample = umi26_observe();
+    assert(sample.level == UMI26_UNKNOWN && sample.core == UMI26_UNKNOWN &&
+           sample.granule == UMI26_UNKNOWN && sample.mib == 7936);
+    test_mmfr = 0;
+    assert(umi26_observe().granule == 0);
+    test_mmfr = 2 << 20;
+    test_level = 8;
+    test_affinity = 0x80000000;
+    umi26_snapshot = umi26_observe();
+    assert(umi26_snapshot.level == 2 && umi26_snapshot.core == 0 && umi26_snapshot.granule == 2);
+}
 
 static void stable(unsigned keys)
 {
@@ -229,7 +288,8 @@ static void test_preview(void)
     const struct caption *labels[] = {
         &zh_version, &zh_title, &zh_android, &zh_current, &zh_ios, &zh_absent,
         &zh_volume, &zh_change, &zh_power, &zh_confirm, &zh_return, &zh_reason,
-        &zh_timeout, &zh_restart, &zh_seconds
+        &zh_timeout, &zh_restart, &zh_seconds, &zh_core, &zh_level, &zh_page, &zh_ram,
+        &zh_yes, &zh_no, &zh_unknown, &zh_mib
     };
     for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
         assert(umi26_label(92, 500, labels[i], 0xffffff, 0));
@@ -305,7 +365,10 @@ int main(int argc, char **argv)
     test_bounds();
     test_dt();
     test_menu();
+    test_observe();
+    unsigned before = map_reads;
     test_preview();
+    assert(map_reads == before);
     if (argc == 2) test_packed(argv[1]);
     printf("PASS: %zu-byte ABI, %zu-byte line, board properties, display, RAM, menu and rejection paths\n",
            sizeof(struct boot_args), sizeof(((struct boot_args *)0)->commandLine));
