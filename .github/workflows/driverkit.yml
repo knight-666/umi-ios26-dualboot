@@ -1,6 +1,12 @@
 name: XNU DriverKit generation
 on:
   workflow_dispatch:
+    inputs:
+      host:
+        description: Xcode host (the target is always ARM64)
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
   push:
     branches: [main]
     paths:
@@ -12,7 +18,7 @@ permissions:
 
 jobs:
   generate:
-    runs-on: macos-26
+    runs-on: ${{ inputs.host || 'macos-26-intel' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
