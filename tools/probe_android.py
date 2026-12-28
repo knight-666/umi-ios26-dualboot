@@ -1,6 +1,6 @@
 """Inspect a single USB-connected Mi 10 through authorized, ordinary ADB shell reads.
 
-Only static device properties, display size and named block links are requested.
+Only selected properties, display size and named device links are requested.
 Does not request root, reboot, pull files, or write device storage.
 """
 import argparse
@@ -15,6 +15,39 @@ REFERENCE_DARWIN = "/dev/block/sda34"
 PROPERTIES = ("ro.product.device", "ro.soc.model", "ro.build.version.release",
               "ro.build.version.incremental", "ro.boot.slot_suffix", "ro.boot.vbmeta.device_state")
 PARTITIONS = ("boot", "boot_a", "boot_b", "recovery", "super", "userdata", "darwin")
+
+# These are fixed Linux platform device names, never supplied by the caller.
+DMA_DEVICES = {
+    "apps": ("15000000.apps-smmu", "arm-smmu"),
+    "gpu": ("3da0000.kgsl-smmu", "arm-smmu"),
+    "ufs": ("1d84000.ufshc", "ufshcd-qcom"),
+    "usb": ("a600000.ssusb", "msm-dwc3"),
+    "display": ("ae00000.qcom,mdss_mdp:qcom,smmu_sde_unsec_cb", "msmdrm_smmu"),
+    "display_secure": ("ae00000.qcom,mdss_mdp:qcom,smmu_sde_sec_cb", "msmdrm_smmu"),
+    "gpu_user": ("3da0000.qcom,kgsl-iommu:gfx3d_user", None),
+    "gpu_secure": ("3da0000.qcom,kgsl-iommu:gfx3d_secure", None),
+}
+
+
+def collect_dma(read):
+    if read("getprop", "ro.product.device") != "umi":
+        raise ValueError("expected an authorized Xiaomi Mi 10 (umi)")
+    drivers, groups = {}, {}
+    for role, (name, expected) in DMA_DEVICES.items():
+        base = "/sys/bus/platform/devices/" + name + "/"
+        if expected:
+            link = read("readlink", base + "driver", missing_ok=True)
+            drivers[role] = link.endswith("/bus/platform/drivers/" + expected)
+        if role not in ("apps", "gpu"):
+            link = read("readlink", base + "iommu_group", missing_ok=True)
+            match = re.search(r"/kernel/iommu_groups/([0-9]+)$", link)
+            groups[role] = int(match[1]) if match else None
+    # Group numbers are assigned at runtime. Report relationships only.
+    selected = [groups[k] for k in ("usb", "display", "display_secure", "gpu_user", "gpu_secure")]
+    return {"expected_driver_visible": drivers,
+            "group_visible": {k: v is not None for k, v in groups.items()},
+            "five_distinct_client_groups": None if None in selected else len(set(selected)) == 5,
+            "scope": "Android only. Missing links are inconclusive. No DMA permissions inferred."}
 
 
 def evaluate(props, links):
@@ -61,6 +94,7 @@ def collect(read):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb", help="path to a trusted adb executable")
+    parser.add_argument("--dma", action="store_true", help="only inspect selected platform links")
     args = parser.parse_args()
 
     def read(*params, missing_ok=False):
@@ -73,7 +107,7 @@ def main():
         return run.stdout.strip()
 
     try:
-        result = collect(read)
+        result = collect_dma(read) if args.dma else collect(read)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

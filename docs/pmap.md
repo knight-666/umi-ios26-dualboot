@@ -20,6 +20,8 @@
 
 ## 对照实际归档与导出表
 
+后续[小米 10 的设备内存访问核对](umi-dma.md)记录了三个引用的指令位置、两套 SMMU 的参考声明和安卓实机状态。
+
 用 LLVM 20 的 llvm-nm 读取上述 1,003 个成员组成的诊断归档，逐项比对链接日志与同次构建的 `all-kpi.exp`。三个直接引用分别出现在 `arm_vm_init.o`、`kern_mib.o`、`pmap.o`。其他 67 个名字都在导出清单中，其中 65 个来自 `config/Private.arm64.exports`，另两个来自 `config/Private.exports`。没有证据表明外部驱动不需要这些接口，保留全部缺口。
 
 [darwin 分支](https://github.com/oosexgang/hakios-xnu-kernel/blob/f52ccab49d3ac6e22d2eed7f984e6f76984ef154/arch/arm64/kernel/ppl/sart.h)与 [K60 Pro](https://github.com/1527183723/k60pro-ios26-adaptation/blob/f819a695aef99f453ba3bfaa92d16bc39bae6ae5/xnu/files/osfmk/arm64/ppl/sart.h)在相应版本中把 sart_bootstrap 留空。这个处理没有提供小米 10 的设备内存访问限制或初始化顺序的证据，本项目继续保留未解析引用。
