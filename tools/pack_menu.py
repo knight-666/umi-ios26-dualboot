@@ -80,9 +80,10 @@ def extract_shim(image, fd, dtb, ramdisk, payload):
     return raw[:size]
 
 
-def pack(tmp, umi, mu):
-    efi = (OUT / "loader.efi").read_bytes()
-    verify_efi(efi)
+def pack(tmp, umi, mu, core7=False):
+    out = OUT.with_name("umi26-ram-05") if core7 else OUT
+    efi = (out / "loader.efi").read_bytes()
+    verify_efi(efi, core7)
     (tmp / "loader.efi").write_bytes(efi)
     for path in ("xnuloader/mkpayload.py", f"{UMI_TOOLS}/mkimage.py", f"{UMI_TOOLS}/bootshim.S"):
         copy_input(umi / path, tmp / path)
@@ -112,19 +113,20 @@ def pack(tmp, umi, mu):
     image = (tmp / "umi26-menu.img").read_bytes()
     shim = extract_shim(image, fd, dtb.read_bytes(), (res / "ramdisk").read_bytes(), payload)
     check_pin("shim.bin", shim)
-    (OUT / "menu.payload").write_bytes(payload)
-    (OUT / "umi26-menu.img").write_bytes(image)
+    (out / "menu.payload").write_bytes(payload)
+    (out / "umi26-menu.img").write_bytes(image)
     print(f"PASS: v1, UMI DTB, shim, UEFI, RAM menu only. Image sha256={hashlib.sha256(image).hexdigest()}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core7", action="store_true", help="package only the ZH-05 diagnostic")
     parser.add_argument("--umi", required=True, type=Path, help="UMI checkout with original tools")
     parser.add_argument("--mu", required=True, type=Path, help="locally built UMI Mu-Silicium tree")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-menu-") as work:
-            pack(Path(work).resolve(), args.umi, args.mu)
+            pack(Path(work).resolve(), args.umi, args.mu, args.core7)
     except (ValueError, OSError, zlib.error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

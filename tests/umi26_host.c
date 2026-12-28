@@ -80,7 +80,8 @@ static unsigned pressed;
 static const char *result;
 static uint64_t ticks = 100;
 #define CNTVCT_EL0 ticks
-#define CNTFRQ_EL0 1000ULL
+static uint64_t simulated_hz = 1000;
+#define CNTFRQ_EL0 simulated_hz
 #define READ_SYSREG(r) (r)
 #define set_result(label, a, b) (result = (label))
 static void flush_log(void) {}
@@ -125,6 +126,9 @@ static void clean_dcache(uint64_t start, uint64_t end)
     assert(start >= SCREEN.base && start < end && end <= SCREEN.base + sizeof(pixels));
     ++draws;
 }
+#ifdef UMI26_CORE7
+#include "core7_model.h"
+#endif
 #include "picker.inc"
 
 static void test_observe(void)
@@ -310,7 +314,12 @@ static void test_preview(void)
     add("umi-ram-menu", "1", 2);
     assert(initial() != 0);
     umi26_preview = 1;
+#ifdef UMI26_CORE7
+    /* Baseline menu only. test_supervisor runs the actual diagnostic. */
     umi_menu_open();
+#else
+    umi26_preview_start();
+#endif
     assert(umi_menu.deadline == 90100 && umi26_preview_waiting());
     assert(draws == 1 && pixels[800][100] == 0x77edc5 && pixels[1060][100] == 0x1a2937);
     assert(umi26_preview_waiting() && draws == 1);
@@ -360,6 +369,38 @@ static void test_packed(const char *path)
     printf("PASS: loader accepts %zu-byte packed menu\n", n);
 }
 
+#ifdef UMI26_CORE7
+static void test_supervisor(void)
+{
+    const unsigned expected[] = {C7_OK, C7_ENV, C7_BUSY, C7_QUERY_FAILED, C7_REFUSED,
+        C7_TIMEOUT, C7_INVALID, C7_OFF_FAILED, C7_QUERY_FAILED, C7_INVALID,
+        C7_OFF_FAILED, C7_TIMEOUT, C7_BUSY, C7_INVALID, C7_INVALID, C7_ENV, C7_ENV};
+    int before = attempts;
+    for (scenario = 0; scenario < sizeof(expected) / sizeof(expected[0]); scenario++) {
+        launches = polls = 0;
+        ticks = 123;
+        simulated_hz = 19200000;
+        umi26_snapshot = (struct umi26_observation){scenario == 15 ? 7 : 0, scenario == 16 ? 2 : 1, 1, 6336};
+        umi26_result7 = (struct umi26_probe){C7_WAIT, UMI26_UNKNOWN, UMI26_UNKNOWN, UMI26_UNKNOWN, 0};
+        umi26_reply7 = (struct umi26_reply){0};
+        umi26_preview_start();
+        assert(umi26_result7.status == expected[scenario]);
+        if (!scenario) {
+            assert(umi26_result7.core == 7 && umi26_result7.level == 1 && polls == 4);
+            assert(umi26_result7.granule == 1 && launches == 1);
+        }
+        if (expected[scenario] == C7_BUSY || expected[scenario] == C7_ENV) assert(!launches);
+        if (scenario == 5 || scenario == 7 || scenario == 11) assert(polls == 2000);
+        umi26_probe7();
+        ticks = umi_menu.deadline;
+        assert(umi26_preview_waiting() && !strcmp(result, "menu-android-timeout"));
+        ticks = reboot_after_kernel_deadline;
+        assert(!umi26_preview_waiting() && attempts == before);
+    }
+    puts("PASS: 17 PSCI supervisor scenarios, single request and Android fallback");
+}
+#endif
+
 int main(int argc, char **argv)
 {
     test_bounds();
@@ -368,6 +409,9 @@ int main(int argc, char **argv)
     test_observe();
     unsigned before = map_reads;
     test_preview();
+#ifdef UMI26_CORE7
+    test_supervisor();
+#endif
     assert(map_reads == before);
     if (argc == 2) test_packed(argv[1]);
     printf("PASS: %zu-byte ABI, %zu-byte line, board properties, display, RAM, menu and rejection paths\n",

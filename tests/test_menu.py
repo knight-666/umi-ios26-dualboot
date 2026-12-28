@@ -47,6 +47,16 @@ class MenuTests(unittest.TestCase):
                 broken[offset] ^= 1
                 verify_efi(broken)
 
+    def test_core_probe_requires_its_own_loader_version(self):
+        previous = synthetic_efi()
+        probe = previous.replace(b"ZH-04", b"ZH-05")
+        verify_efi(probe, core7=True)
+        with self.assertRaises(ValueError):
+            verify_efi(probe)
+        with self.assertRaises(ValueError):
+            verify_efi(previous, core7=True)
+        self.assertEqual(menu_payload(probe).count(b"umi-ram-menu"), 1)
+
     def test_preview_entries(self):
         magic, size = struct.unpack_from("<4sI", self.payload)
         self.assertEqual((magic, size), (b"XNUP", len(self.payload) - 8))

@@ -3,12 +3,21 @@
 #ifndef UMI26_DRAW_H
 #define UMI26_DRAW_H
 #include "umi26_observe.h"
+#ifdef UMI26_CORE7
+#include "umi26_core7.h"
+#define UMI26_MENU_ID "ZH-05"
+#else
+#define UMI26_MENU_ID "ZH-04"
+#endif
 
 struct caption {
     uint16_t width, height, length;
     const char *data;
 };
 #include "umi26_labels.h"
+#ifdef UMI26_CORE7
+#include "umi26_labels5.h"
+#endif
 
 static void
 umi26_rect(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t rgb)
@@ -76,6 +85,9 @@ umi26_paint(unsigned seconds, int returning, int ios)
 {
     static unsigned last_state = 99, last_seconds = 99;
     unsigned state = (unsigned)(!!returning * 2 + !!ios);
+#ifdef UMI26_CORE7
+    state += 4 * umi26_result7.status;
+#endif
     int full = state != last_state;
     if (!full && last_seconds == seconds) return;
     last_state = state;
@@ -85,6 +97,31 @@ umi26_paint(unsigned seconds, int returning, int ios)
     if (full) {
         umi26_rect(0, 0, 1080, 2340, bg);
         umi26_rect(92, 150, 30, 30, accent);
+#ifdef UMI26_CORE7
+        const struct caption *const results[] = {
+            &zh_waiting7, &zh_pass7, &zh_env7, &zh_busy7, &zh_refused7,
+            &zh_timeout7, &zh_invalid7, &zh_off7, &zh_query7
+        };
+        const struct umi26_probe *r = &umi26_result7;
+        unsigned status = r->status <= C7_QUERY_FAILED ? r->status : C7_INVALID;
+        umi26_label(152, 165, &zh_version5, accent, bg);
+        umi26_label(92, 326, &zh_probe7, light, bg);
+        umi26_rect(92, 454, 896, 3, panel);
+        umi26_label(92, 566, results[status], status == C7_OK ? accent : light, bg);
+        umi26_label(92, 695, &zh_watch7, dim, bg);
+        umi26_number(447, 695, umi26_snapshot.core, light, bg);
+        umi26_label(535, 695, &zh_code7, dim, bg);
+        umi26_number(988, 695, status * 100 + (r->code < 100 ? r->code : 99), light, bg);
+        umi26_label(92, 1440, &zh_reply7, dim, bg);
+        umi26_number(447, 1440, r->core, light, bg);
+        umi26_label(535, 1440, &zh_level, dim, bg);
+        umi26_number(988, 1440, r->level, light, bg);
+        umi26_label(92, 1570, &zh_page, dim, bg);
+        const struct caption *support = r->granule == UMI26_UNKNOWN ? &zh_unknown :
+                                        r->granule ? &zh_yes : &zh_no;
+        umi26_label(447 - support->width, 1570, support, light, bg);
+        if (returning) umi26_label(92, 1710, &zh_return, accent, bg);
+#else
         umi26_label(152, 165, &zh_version, accent, bg);
         umi26_label(92, 330, &zh_title, light, bg);
         umi26_rect(92, 476, 896, 3, panel);
@@ -103,6 +140,7 @@ umi26_paint(unsigned seconds, int returning, int ios)
             umi26_number(898, 674, umi26_snapshot.mib, light, bg);
             umi26_label(988 - zh_mib.width, 674, &zh_mib, dim, bg);
         }
+#endif
         int highlight = ios && !returning;
         uint32_t android_bg = highlight ? panel : accent;
         uint32_t ios_bg = highlight ? accent : panel;
@@ -112,6 +150,7 @@ umi26_paint(unsigned seconds, int returning, int ios)
         umi26_rect(92, 1052, 896, 230, ios_bg);
         umi26_label(148, 1167, &zh_ios, highlight ? bg : light, ios_bg);
         umi26_label(934 - zh_absent.width, 1167, &zh_absent, highlight ? bg : dim, ios_bg);
+#ifndef UMI26_CORE7
         if (returning) {
             umi26_label(92, 1456, &zh_return, accent, bg);
             if (ios) umi26_label(92, 1570, &zh_reason, dim, bg);
@@ -121,6 +160,7 @@ umi26_paint(unsigned seconds, int returning, int ios)
             umi26_label(92, 1570, &zh_power, light, bg);
             umi26_label(552, 1570, &zh_confirm, dim, bg);
         }
+#endif
     }
     unsigned total = returning ? UMI_MENU_RESET_SECONDS : UMI_MENU_TIMEOUT_SECONDS;
     if (seconds > total) seconds = total;
@@ -143,5 +183,16 @@ umi26_paint_tick(void)
     uint64_t now = READ_SYSREG(CNTVCT_EL0), hz = READ_SYSREG(CNTFRQ_EL0);
     unsigned seconds = end > now && hz ? (unsigned)(1 + (end - now - 1) / hz) : 0;
     umi26_paint(seconds, returning, umi_menu.ios);
+}
+
+static void
+umi26_preview_start(void)
+{
+    umi_menu_open();
+#ifdef UMI26_CORE7
+    umi26_paint_tick();
+    umi26_probe7();
+    umi26_paint_tick();
+#endif
 }
 #endif

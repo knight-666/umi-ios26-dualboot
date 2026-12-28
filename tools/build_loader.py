@@ -38,7 +38,8 @@ def stage(umi, darwin, tmp):
         (tmp / name).write_bytes(pinned(src / name))
     subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
-    for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_observe.h"):
+    for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_labels5.h",
+                 "umi26_observe.h", "umi26_core7.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
 
@@ -73,7 +74,7 @@ def isolate(tmp):
         (tmp / (name + ".inc")).write_text(source, encoding="utf-8")
 
 
-def verify_efi(data):
+def verify_efi(data, core7=False):
     if len(data) < 64 or data[:2] != b"MZ":
         raise ValueError("missing DOS header")
     pe = struct.unpack_from("<I", data, 60)[0]
@@ -85,7 +86,7 @@ def verify_efi(data):
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
-                 b"UMI26 1024 RAM MENU ZH-04"):
+                 b"UMI26 1024 RAM MENU ZH-05" if core7 else b"UMI26 1024 RAM MENU ZH-04"):
         if word not in data:
             raise ValueError(f"missing expected loader string: {word!r}")
 
@@ -114,23 +115,28 @@ def check(tmp, menu=None, xnu_boot=None):
     if menu is not None:
         command.append(str(menu.resolve()))
     subprocess.run(command, cwd=tmp, check=True)
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-DUMI26_CORE7", "-I", str(tmp), str(ROOT / "tests/umi26_host.c"),
+                    "-o", "core-test"], cwd=tmp, check=True)
+    subprocess.run([str(tmp / "core-test"), *command[1:]], cwd=tmp, check=True, timeout=15)
 
 
-def build(tmp, headers):
+def build(tmp, headers, core7=False):
     for name in ("identity.h", "owner_key.h", "darwin_identity.h"):
         if not (headers / name).is_file():
             raise ValueError(f"missing local UMI prerequisite: {name}")
     subprocess.run(["clang", "--target=aarch64-unknown-windows", "-ffreestanding",
                     "-fno-builtin", "-fno-stack-protector", "-fshort-wchar", "-mgeneral-regs-only",
                     "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                    "-Wno-unused-function", "-DLOADER_UMI", "-I", str(headers.resolve()),
+                    "-Wno-unused-function", "-DLOADER_UMI", *(["-DUMI26_CORE7"] if core7 else []),
+                    "-I", str(headers.resolve()),
                     "-c", "loader.c", "-o", "umi26.obj"], cwd=tmp, check=True)
     subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main",
                     "/nodefaultlib", "/base:0xA1000000", "/timestamp:0",
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
-    verify_efi(data)
-    out = ROOT / "out" / "umi26-ram-04"
+    verify_efi(data, core7)
+    out = ROOT / "out" / ("umi26-ram-05" if core7 else "umi26-ram-04")
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "loader.efi"
     dest.write_bytes(data)
@@ -143,6 +149,7 @@ def main():
     parser.add_argument("--umi", required=True, type=Path)
     parser.add_argument("--darwin", required=True, type=Path)
     parser.add_argument("--headers", type=Path, help="also link EFI using pre-existing UMI headers")
+    parser.add_argument("--core7", action="store_true", help="ZH-05 one-shot PSCI core test")
     parser.add_argument("--check-menu", type=Path, help="test a locally packed menu.payload in C")
     parser.add_argument("--xnu-boot", type=Path, help="also compare against Apple's ARM64 boot.h")
     args = parser.parse_args()
@@ -152,7 +159,7 @@ def main():
             stage(args.umi, args.darwin, tmp)
             check(tmp, args.check_menu, args.xnu_boot)
             if args.headers:
-                build(tmp, args.headers)
+                build(tmp, args.headers, args.core7)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

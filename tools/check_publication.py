@@ -61,6 +61,9 @@ def inspect(name, data, legacy_upload=False):
     if name == "loader/umi26_labels.h":
         if hashlib.sha256(data).hexdigest() not in CAPTION_HASHES:
             return "changed caption data requires review"
+    elif name == "loader/umi26_labels5.h":
+        if hashlib.sha256(data).hexdigest() != "b361a04e23a29dabd9f114a3471c1a833059249d5a916ccc89ecaf662a6924cd":
+            return "changed core diagnostic captions require review"
     elif BULK.search(text):
         return "possible embedded binary"
     if ("@APPLE_OSREFERENCE_" + "LICENSE_HEADER_START@" in text or
