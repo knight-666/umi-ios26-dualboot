@@ -68,8 +68,28 @@ void *make_fixture(unsigned test)
 #include "cores.inc"
     if (test == 14) cpu_mpidr[cpu_count++] = 0x600;
 #include "cpu_nodes.inc"
+    if (test == 38 || test == 42) {
+        dt_begin(&w, "baseband");
+        dt_prop_str(&w, "compatible", "qcom,ext-sdx55m");
+        dt_prop_str(&w, "model", "Qualcomm SDX55");
+        dt_prop_u32(&w, "vendor-id", 0x17cb);
+        dt_prop_u32(&w, "device-id", 0x0306);
+        if (test == 42) dt_prop_u32(&w, "reg", 1);
+        dt_end(&w);
+    }
 #include "gic.inc"
+    if (test == 39 || test == 40) {
+        dt_begin(&w, test == 39 ? "sart" : "ufs");
+        dt_end(&w);
+    }
+    if (test == 41) {
+#include "gic.inc"
+    }
     dt_end(&w);
+    if (test == 51) {
+        dt_begin(&w, "sart");
+        dt_end(&w);
+    }
     dt_end(&w);
     if (w.depth || w.overflow) __builtin_trap();
     const uint64_t dt_pa = top - PAGE_SIZE_MAX - 0x10000;

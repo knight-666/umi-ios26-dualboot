@@ -84,7 +84,7 @@ def compile_board(tmp, src, tree, common=False):
 def compile_component(tmp, src, tree, board_dir, template):
     """Compile a board component using only the selected UMI object's macros."""
     obj = tree / "BUILD/obj"
-    bsd = template == "bsd_init"
+    bsd = template in ("bsd_init", "kern_mib")
     subsystem = "bsd" if bsd else "pexpert"
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
     record = json.loads((config / (template + ".o.json")).read_text().strip().rstrip(","))
@@ -110,6 +110,9 @@ def compile_component(tmp, src, tree, board_dir, template):
     deps = tmp / (src.stem + ".d")
     # Upstream Clang does not recognize Apple's -Wxnu-typed-allocators pragma.
     warnings = ["-Wno-error=unknown-warning-option"] if bsd else []
+    if template == "kern_mib":
+        # Existing perflevel sysctl argument cast in the pinned XNU source.
+        warnings.append("-Wno-error=void-pointer-to-int-cast")
     subprocess.run(["clang", "--target=arm64-apple-ios26.0", "-std=gnu11", "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",
                     "-mgeneral-regs-only", "-Werror", *warnings, "-include", config / "meta_features.h",

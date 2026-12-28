@@ -1,0 +1,62 @@
+"""Compile an isolated generic UMI RAM platform experiment. No image output."""
+import argparse
+import hashlib
+from pathlib import Path
+import shutil
+import tempfile
+
+if __package__:
+    from .build_xnu_probe import ROOT, compile_component
+    from .build_umi_buttons import PIN
+else:
+    from build_xnu_probe import ROOT, compile_component
+    from build_umi_buttons import PIN
+
+
+def mib_source(data):
+    """No Apple production fuse on UMI. Preserve the query but report unavailable."""
+    if hashlib.sha256(data).hexdigest() != "44c4406e8b18c35f5fcc6a6b6013db4121e7b6913a758fe824fee15e95a4b8f7":
+        raise ValueError("expected XNU 12377.121.6 kern_mib.c")
+    text = data.decode()
+    # Only inside this private build of the UMI translation unit.
+    begin = text.index("// fail-safe: assume we are dev fused")
+    end = text.index("SYSCTL_EXTENSIBLE_NODE", begin)
+    text = text[:begin] + """#if !defined(ARM64_BOARD_CONFIG_UMI) || defined(APPLE_ARM64_ARCH_FAMILY)
+#error "UMI diagnostic only"
+#endif
+
+""" + text[end:]
+    start = text.index("sysctl_hw_engineering_sample(")
+    start = text.index("\n{", start) + 2
+    end = text.index("\n}", start)
+    text = text[:start] + "\n\t(void)req;\n\treturn ENOTSUP;" + text[end:]
+    lines = [s for s in text.splitlines() if "ml_device_is_prod_fused(" in s]
+    if len(lines) != 1 or not lines[0].strip().startswith("eng_sample_dev_fused = "):
+        raise ValueError("unexpected fuse consumer")
+    return text.replace(lines[0] + "\n", "")
+
+
+def build(tree, source, out):
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory).resolve()
+        inc = tmp / "include"
+        inc.mkdir()
+        header = "drivers/board/board.h"
+        data = (source / header).read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(data).hexdigest() != PIN[header]:
+            raise ValueError("unexpected board header")
+        (inc / "board.h").write_bytes(data)
+        (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
+        compile_component(tmp, ROOT / "kernel/umi26_platform.c", tree, inc, "umi26_board")
+        compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
+        out.mkdir()
+        for name in ("umi26_platform.o", "kern_mib.o"):
+            shutil.copyfile(tmp / name, out / name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("tree", "alioth", "output"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    build(args.tree.resolve(), args.alioth.resolve(), args.output)

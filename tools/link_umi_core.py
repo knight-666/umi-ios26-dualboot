@@ -9,10 +9,12 @@ import subprocess
 import sys
 
 if __package__:
+    from .ram_executable import standalone
     from .umi_touch import OBJECTS as TOUCH
     from .link_gaps import unresolved
     from .report_umi_xnu import EXTRA, arm64_kind
 else:
+    from ram_executable import standalone
     from umi_touch import OBJECTS as TOUCH
     from link_gaps import unresolved
     from report_umi_xnu import EXTRA, arm64_kind
@@ -66,7 +68,18 @@ def with_buttons(paths, build, board, touch=False):
     return result
 
 
-def inputs(lab, build, source, board, runtime, buttons=False, touch=False):
+PLATFORM_CALLS = {"_ml_device_is_prod_fused", "_ml_enable_monitor", "_sart_bootstrap"}
+
+
+def platform_baseline(before):
+    if {name for name, (_, direct) in before.items() if direct} != PLATFORM_CALLS:
+        raise ValueError("expected the three original direct references")
+    if any(before[name][0] for name in PLATFORM_CALLS):
+        raise ValueError("platform test must not drop an export requirement")
+    return {name: info for name, info in before.items() if name not in PLATFORM_CALLS}
+
+
+def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platform=None):
     paths = [Path(line) for line in source.read_text().splitlines()]
     if not paths or any(not p.is_absolute() or not p.resolve().is_relative_to(lab) for p in paths):
         raise ValueError("expected a trusted local file list")
@@ -77,6 +90,12 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False):
         paths[paths.index(original)] = board / name
     if buttons or touch:
         paths = with_buttons(paths, build, board, touch)
+    if platform:
+        original = build / "bsd/RELEASE/kern_mib.o"
+        if paths.count(original) != 1 or any(p.name == "umi26_platform.o" for p in paths):
+            raise ValueError("expected the original BSD platform query")
+        paths[paths.index(original)] = platform.resolve() / "kern_mib.o"
+        paths.append(platform.resolve() / "umi26_platform.o")
     paths.extend(build / name for name in EXTRA)
     paths.extend(runtime / name for name in RUNTIME)
     if (len({p.resolve() for p in paths}) != len(paths) or
@@ -94,7 +113,13 @@ def link(args):
     build = lab / "release/BUILD/obj/RELEASE_ARM64_UMI"
     flags = linker_options(build)
     board = args.board.resolve()
-    items = inputs(lab, build, args.filelist, board, args.runtime.resolve(), args.buttons, args.touch)
+    items = inputs(lab, build, args.filelist, board, args.runtime.resolve(),
+                   args.buttons, args.touch, args.ram_platform)
+    expected = profile(args.baseline) if args.baseline else None
+    if args.ram_platform:
+        if not expected or not args.touch:
+            raise ValueError("the RAM platform experiment requires --touch and --baseline")
+        expected = platform_baseline(expected)
     if args.buttons or args.touch:
         refs = subprocess.check_output([args.nm, "-u", board / "bsd_init.o"], text=True)
         if "_umi26_buttons_start" not in refs.split():
@@ -121,6 +146,9 @@ def link(args):
     selectors = names & {"_darwin_board", "_hakios_board"}
     if len(selectors) != 1 or not {"__start", "_umi26_check_early", "_arm_vm_init"} <= names:
         raise ValueError("incomplete UMI kernel object")
+    if args.ram_platform and (not {"_ml_enable_monitor", "_sart_bootstrap"} <= names or
+                              "_ml_device_is_prod_fused" in names):
+        raise ValueError("unexpected UMI platform definitions")
     if (args.buttons or args.touch) and not {"_hakios_board", "_hakios_buttons_init", "_umi26_buttons_start",
                              "_umi26_button_read", "_hakios_board_has"} <= names:
         raise ValueError("incomplete UMI button driver")
@@ -144,9 +172,14 @@ def link(args):
         reports.append(gaps)
     if reports[0] != reports[1]:
         raise ValueError("partial link changed the unresolved symbol profile")
-    if args.baseline and reports[0] != profile(args.baseline):
+    if expected is not None and reports[0] != expected:
         raise ValueError("unresolved symbols differ from baseline")
-    print("Verified matching failures. Neither final link succeeded.")
+    if args.ram_platform:
+        print("Three direct dependencies resolved in RAM experiment. Export requirements unchanged.")
+        if len(expected) != 67 or any(info != (True, False) for info in expected.values()):
+            raise ValueError("expected 67 export-only gaps before standalone test")
+        standalone(ld, args.nm, build, out, flags, manifest, core)
+    print("The two full KPI links still fail.")
     return 3
 
 
@@ -159,6 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--buttons", action="store_true", help="use build_umi_buttons.py outputs")
     parser.add_argument("--touch", action="store_true", help="include UMI touch, power and buttons")
+    parser.add_argument("--ram-platform", type=Path, help="offline UMI platform object directory")
     try:
         sys.exit(link(parser.parse_args()))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

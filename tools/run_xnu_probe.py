@@ -25,6 +25,12 @@ CASES = (
     ("partial DT word", 4), ("no space for DT", 4), ("empty DT", 1),
     ("DT at address limit", 4),
     ("old I/O window omits Kona GCC", 7), ("new I/O base with old GIC offsets", 7),
+    ("RAM GIC only", 0), ("SDX55 metadata only", 0),
+    ("unexpected SART", 9), ("unexpected UFS", 9), ("duplicate GIC", 9),
+    ("modem with registers", 9), ("wrong exception level", 10),
+    ("MMU off", 10), ("caches off", 10), ("wrong TG1", 10),
+    ("TTBR1 walks off", 10), ("stale TTBR1", 10), ("unaligned root", 10),
+    ("zero root", 10), ("SART at root", 9),
 )
 
 
