@@ -1,4 +1,5 @@
 /* Single-writer progress channel for the UMI RAM-only experiment. */
+#include "umi26_trust.h"
 #if defined(KERNEL) || !defined(UMI26_HOST_TEST)
 #undef PEXPERT_KERNEL_PRIVATE
 #include <kern/clock.h>
@@ -26,7 +27,7 @@ struct umi26_channel {
     volatile uint32_t used;
     uint32_t position;
     uint8_t rolled;
-    char lines[97];
+    char lines[129];
 };
 #define FIELD(f) __builtin_offsetof(struct umi26_channel, f)
 _Static_assert(FIELD(beat) == 8 && FIELD(stop) == 72 && FIELD(used) == 128, "live ABI");
@@ -34,7 +35,7 @@ _Static_assert(FIELD(beat) == 8 && FIELD(stop) == 72 && FIELD(used) == 128, "liv
 struct umi26_channel umi26_live __attribute__((aligned(64), used)) = {
     .magic = 0x214556494c554e58ULL, .version = 0x324556494c554e58ULL,
     .text = ADDRESS(lines), .length = ADDRESS(used),
-    .cursor = ADDRESS(position), .wrapped = ADDRESS(rolled), .capacity = 96,
+    .cursor = ADDRESS(position), .wrapped = ADDRESS(rolled), .capacity = 128,
     /* Exactly 16 bytes per milestone. Only publish the completed prefix. */
     .lines = "UMI: entry OK  \n"
              "UMI: MMU on    \n"
@@ -94,5 +95,12 @@ start_pulse(void)
     if (pulse_call == NULL)
         __builtin_trap();
     schedule_pulse();
+    /* Two extra lines in the existing log. Never advance the heartbeat
+     * for a registration snapshot. Publish the new length last. */
+    umi26_trust_sample(umi26_live.lines + 96);
+    publish_line(&umi26_live.lines[96]);
+    publish_line(&umi26_live.lines[127]);
+    umi26_live.used = 128;
+    publish_line(&umi26_live.used);
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, start_pulse);

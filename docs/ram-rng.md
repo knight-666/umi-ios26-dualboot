@@ -22,7 +22,7 @@
 
 进度 6 表示随机数服务就绪。探针还确认了 XNU 接收心跳任务的调用返回。进度 7 才代表第一次定时回调发生，当前只有独立的模拟时钟测试到达这一阶段。
 
-第一次探索执行时，XNU 在信任缓存初始化报告缺少 Image4 接口。回归测试在[信任缓存初始化函数](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_trustcache.c#L125-L134)入口停下，核对 img4if 为空。此处仍需要匹配的 Image4 实现。没有改动信任校验，也没有进入用户空间。
+第一次探索执行时，XNU 在信任缓存初始化报告缺少 Image4 接口。后续[双服务诊断](ram-trust.md)在[当前配置的信任缓存初始化函数](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_trustcache.c#L564-L602)入口停下，确认 Image4 和 AMFI 都未注册。没有改动信任校验，也没有进入用户空间。加入诊断后需重新编译平台对象，链接输入增至 1,018 个。
 
 ## 在本地复查
 

@@ -30,6 +30,11 @@ static void thread_call_enter_delayed(thread_call_t f, uint64_t deadline)
 
 #include "../kernel/umi26_live.c"
 
+void umi26_trust_sample(char *log)
+{
+    umi26_service_lines(log, UMI26_ABSENT, UMI26_ABSENT);
+}
+
 static void log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 {
     assert(!slide && live->heartbeat == 12);
@@ -52,6 +57,7 @@ int main(void)
     start_pulse();
     assert(umi26_live.beat == 6 && pending == 10);
     assert(!memcmp(umi26_live.lines + 80, "UMI: RNG ready \n", 16));
+    assert(!memcmp(umi26_live.lines + 96, "IMG4  missing  \nAMFI  missing  \n", 32));
     for (now = 0; now <= 110; ++now) {
         if (now == 61) umi26_live.stop = 1;
         if (pending == now) {
@@ -61,12 +67,12 @@ int main(void)
         memcpy(&snapshot, &umi26_live, sizeof(snapshot));
         assert(snapshot.magic == KERNEL_LIVE_MAGIC && snapshot.magic2 == KERNEL_LIVE_MAGIC2);
         assert(snapshot.heartbeat == 6 + (now <= 60 ? now / 10 : 6));
-        assert(umi26_live.used == 96);
+        assert(umi26_live.used == 128);
 #define READ_SYSREG(reg) now
 #define seconds_since(t) (now - (t))
 #include "watch_poll.inc"
         assert(status == (now < 110 ? 0 : OTHER_CPU_HUNG));
     }
-    assert(!pending && logs == 1 && writes == 14);
+    assert(!pending && logs == 1 && writes == 17);
     puts("PASS: six scheduled pulses, stop flag cancels rearm, loader sees 50s silence");
 }

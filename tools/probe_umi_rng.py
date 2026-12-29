@@ -7,8 +7,14 @@ SYMBOLS = {
     "_mc_prng_initgen", "_mc_prng_reseed", "_vm_map_store_crypto_init", "_ks_rng_ctx",
     "_crypto_random_kmem_ctx_size", "_mc_random_kmem_ctx_size", "_mc_random_kmem_init",
     "_read_random", "_mc_prng_generate", "_start_pulse", "_pulse_call",
-    "_thread_call_enter_delayed", "_trust_cache_runtime_init", "_img4if",
+    "_thread_call_enter_delayed", "_trust_cache_runtime_init", "_img4if", "_amfi",
 }
+
+
+def registrations(cpu, symbols):
+    """Snapshot both slots, retaining only presence bits."""
+    return tuple(bool(int.from_bytes(cpu.read(symbols[name], 8), "little"))
+                 for name in ("_img4if", "_amfi"))
 
 
 def exercise_provider(cpu, symbols):
@@ -63,6 +69,13 @@ def exercise_provider(cpu, symbols):
     visit("_thread_call_enter_delayed")
     check(cpu.reg(0) != 0 and cpu.reg(0) == number("_pulse_call"), "wrong timer handle")
     cpu.run_to(cpu.reg(30))
+    if "_umi26_trust_sample" in symbols:
+        visit("_umi26_trust_sample")
+        check(cpu.reg(0) == symbols["_umi26_live"] + 233, "wrong trust log destination")
+        early = registrations(cpu, symbols)
     # Stop at entry. No emulated registration, no continuing through an absent interface.
     visit("_trust_cache_runtime_init")
-    check(not number("_img4if"), "Image4 provider changed, review integration separately")
+    current = registrations(cpu, symbols)
+    if "_umi26_trust_sample" in symbols:
+        check(early == current, "registration changed after EARLY_BOOT, review timeline")
+    return current

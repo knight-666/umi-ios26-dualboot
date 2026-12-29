@@ -91,11 +91,12 @@ def build(tree, source, out, virt=False):
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
+        compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_mib")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
         out.mkdir()
         for name in ("umi26_platform.o", "kern_mib.o", "umi26_live.o", "start.o",
-                     "umi26_irq.o", "machine_routines.o", "umi26_early.o"):
+                     "umi26_irq.o", "machine_routines.o", "umi26_early.o", "umi26_trust.o"):
             shutil.copyfile(tmp / name, out / name)
 
 

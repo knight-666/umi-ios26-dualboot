@@ -109,6 +109,7 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
                 raise ValueError(f"expected one original {original.name}")
             paths[paths.index(original)] = platform.resolve() / replacement
         paths.append(platform.resolve() / "umi26_live.o")
+        paths.append(platform.resolve() / "umi26_trust.o")
         paths.append(platform.resolve() / "umi26_platform.o")
     paths.extend(build / name for name in EXTRA)
     paths.extend(runtime / name for name in RUNTIME)
