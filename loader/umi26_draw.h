@@ -5,7 +5,11 @@
 #include "umi26_observe.h"
 #ifdef UMI26_CORE7
 #include "umi26_core7.h"
+#ifdef UMI26_FEATURES
+#define UMI26_MENU_ID "ZH-06"
+#else
 #define UMI26_MENU_ID "ZH-05"
+#endif
 #else
 #define UMI26_MENU_ID "ZH-04"
 #endif
@@ -17,6 +21,9 @@ struct caption {
 #include "umi26_labels.h"
 #ifdef UMI26_CORE7
 #include "umi26_labels5.h"
+#endif
+#ifdef UMI26_FEATURES
+#include "umi26_labels6.h"
 #endif
 
 static void
@@ -104,14 +111,34 @@ umi26_paint(unsigned seconds, int returning, int ios)
         };
         const struct umi26_probe *r = &umi26_result7;
         unsigned status = r->status <= C7_QUERY_FAILED ? r->status : C7_INVALID;
+#ifdef UMI26_FEATURES
+        umi26_label(152, 165, &zh_version6, accent, bg);
+        umi26_label(92, 326, &zh_features6, light, bg);
+#else
         umi26_label(152, 165, &zh_version5, accent, bg);
         umi26_label(92, 326, &zh_probe7, light, bg);
+#endif
         umi26_rect(92, 454, 896, 3, panel);
         umi26_label(92, 566, results[status], status == C7_OK ? accent : light, bg);
         umi26_label(92, 695, &zh_watch7, dim, bg);
         umi26_number(447, 695, umi26_snapshot.core, light, bg);
         umi26_label(535, 695, &zh_code7, dim, bg);
         umi26_number(988, 695, status * 100 + (r->code < 100 ? r->code : 99), light, bg);
+#ifdef UMI26_FEATURES
+        umi26_label(480, 1375, &zh_cpu0, dim, bg);
+        umi26_label(800, 1375, &zh_cpu7, dim, bg);
+        const unsigned flags[] = {umi26_feature0, umi26_feature7};
+        for (unsigned row = 0; row < 2; ++row) {
+            unsigned mid = 1495 + row * 112;
+            umi26_label(92, mid, row ? &zh_generic6 : &zh_address6, light, bg);
+            for (unsigned col = 0; col < 2; ++col) {
+                const struct caption *label = flags[col] == UMI26_UNKNOWN ? &zh_unknown :
+                    (flags[col] & (1u << row)) ? &zh_reported6 : &zh_absent6;
+                umi26_label(548 + col * 320 - label->width / 2, mid, label,
+                            label == &zh_reported6 ? accent : light, bg);
+            }
+        }
+#else
         umi26_label(92, 1440, &zh_reply7, dim, bg);
         umi26_number(447, 1440, r->core, light, bg);
         umi26_label(535, 1440, &zh_level, dim, bg);
@@ -120,6 +147,7 @@ umi26_paint(unsigned seconds, int returning, int ios)
         const struct caption *support = r->granule == UMI26_UNKNOWN ? &zh_unknown :
                                         r->granule ? &zh_yes : &zh_no;
         umi26_label(447 - support->width, 1570, support, light, bg);
+#endif
         if (returning) umi26_label(92, 1710, &zh_return, accent, bg);
 #else
         umi26_label(152, 165, &zh_version, accent, bg);

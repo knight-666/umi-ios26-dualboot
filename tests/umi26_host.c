@@ -372,6 +372,15 @@ static void test_packed(const char *path)
 #ifdef UMI26_CORE7
 static void test_supervisor(void)
 {
+#ifdef UMI26_FEATURES
+    assert(umi26_isar1_flags(0) == 0 && umi26_isar1_flags(~(uint64_t)0) == UMI26_UNKNOWN);
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        unsigned expected_flag = bit >= 4 && bit < 12 ? 1 : bit >= 24 && bit < 32 ? 2 : 0;
+        assert(umi26_isar1_flags(1ULL << bit) == expected_flag);
+    }
+    assert(umi26_isar1_flags(0x01000100) == 3);
+    puts("PASS: ZH-06 ISAR1 field isolation and missing reply");
+#endif
     const unsigned expected[] = {C7_OK, C7_ENV, C7_BUSY, C7_QUERY_FAILED, C7_REFUSED,
         C7_TIMEOUT, C7_INVALID, C7_OFF_FAILED, C7_QUERY_FAILED, C7_INVALID,
         C7_OFF_FAILED, C7_TIMEOUT, C7_BUSY, C7_INVALID, C7_INVALID, C7_ENV, C7_ENV};
@@ -385,6 +394,10 @@ static void test_supervisor(void)
         umi26_reply7 = (struct umi26_reply){0};
         umi26_preview_start();
         assert(umi26_result7.status == expected[scenario]);
+#ifdef UMI26_FEATURES
+        assert(umi26_feature0 == (expected[scenario] == C7_ENV ? UMI26_UNKNOWN : 1u));
+        assert(umi26_feature7 == (expected[scenario] == C7_OK ? 2u : UMI26_UNKNOWN));
+#endif
         if (!scenario) {
             assert(umi26_result7.core == 7 && umi26_result7.level == 1 && polls == 4);
             assert(umi26_result7.granule == 1 && launches == 1);

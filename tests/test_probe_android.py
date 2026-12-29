@@ -1,9 +1,26 @@
 import unittest
 
-from tools.probe_android import REFERENCE_BUILD, REFERENCE_DARWIN, collect, evaluate
+from tools.probe_android import REFERENCE_BUILD, REFERENCE_DARWIN, collect, collect_features, evaluate
 
 
 class ProbeTests(unittest.TestCase):
+    def test_features_distinguish_missing_rows_and_exact_tokens(self):
+        report = "processor: 0\nFeatures: fp notpaca\nprocessor: 4\nprocessor: 7\nFeatures: paca pacg"
+        result = collect_features(lambda *args: "umi" if args[0] == "getprop" else report)
+        self.assertEqual(result["cpu_rows"], 3)
+        self.assertEqual(result["feature_rows"], 2)
+        self.assertEqual(result["rows_reporting"], {"paca": [7], "pacg": [7]})
+
+    def test_reject_ambiguous_cpu_info(self):
+        for report in ("processor: 9", "processor: 0\nprocessor: 0", "Features: fp",
+                       "processor: 0\nFeatures: fp\nFeatures: pacg"):
+            with self.assertRaises(ValueError):
+                collect_features(lambda *args: "umi" if args[0] == "getprop" else report)
+        calls = []
+        with self.assertRaises(ValueError):
+            collect_features(lambda *args: calls.append(args) or "other")
+        self.assertEqual(calls, [("getprop", "ro.product.device")])
+
     def setUp(self):
         self.props = {"ro.product.device": "umi", "ro.build.version.incremental": REFERENCE_BUILD}
         self.links = {"boot": "/dev/block/example1", "recovery": "/dev/block/example2",

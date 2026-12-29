@@ -14,10 +14,24 @@ static struct umi26_probe umi26_result7 = {
     C7_WAIT, UMI26_UNKNOWN, UMI26_UNKNOWN, UMI26_UNKNOWN, 0
 };
 struct umi26_reply {
-    uint64_t mpidr, el, mmfr, cookie, off_returned, pad[11];
+    uint64_t mpidr, el, mmfr, cookie, off_returned, isar1, pad[10];
 };
 _Static_assert(sizeof(struct umi26_reply) == 128, "dedicated mailbox cache lines");
+_Static_assert(__builtin_offsetof(struct umi26_reply, isar1) == 40, "secondary feature offset");
 _Alignas(128) volatile struct umi26_reply umi26_reply7;
+
+#ifdef UMI26_FEATURES
+/* Only the four ID_AA64ISAR1_EL1 feature fields. Zero means "not reported"
+ * here. This does not test instruction access, keys or the other CPUs. */
+static unsigned umi26_feature0 = UMI26_UNKNOWN, umi26_feature7 = UMI26_UNKNOWN;
+static unsigned umi26_isar1_flags(uint64_t v)
+{
+    if (v == ~(uint64_t)0) return UMI26_UNKNOWN;
+    unsigned address = ((v >> 4) & 255) != 0;   /* APA, API */
+    unsigned generic = ((v >> 24) & 255) != 0;  /* GPA, GPI */
+    return address | (generic << 1);
+}
+#endif
 
 #ifndef UMI26_MODEL
 /* PSCI starts a secondary with translation off. No stack, calls, pointers
@@ -37,6 +51,10 @@ __asm__(".text\n"
         "mrs x12, id_aa64mmfr0_el1\n"
         "stp x10, x11, [x9]\n"
         "str x12, [x9, #16]\n"
+#ifdef UMI26_FEATURES
+        "mrs x13, id_aa64isar1_el1\n"
+        "str x13, [x9, #40]\n"
+#endif
         "dsb sy\n"
         "str x0, [x9, #24]\n"
         "dsb sy\n"
@@ -83,6 +101,9 @@ static int umi26_prepare7(void)
         !umi26_identity7(pc, 0) || !umi26_identity7(mem, 1)) return 0;
     umi26_reply7.cookie = 0;
     umi26_reply7.off_returned = 0;
+#ifdef UMI26_FEATURES
+    umi26_reply7.isar1 = ~(uint64_t)0;
+#endif
     __asm__ volatile("dsb sy" ::: "memory");
     clean_dcache(mem, mem + sizeof(umi26_reply7));
     clean_dcache(pc, end);
@@ -113,9 +134,15 @@ static void umi26_probe7(void)
 {
     struct umi26_probe *r = &umi26_result7;
     if (r->status != C7_WAIT) return;
+#ifdef UMI26_FEATURES
+    umi26_feature0 = umi26_feature7 = UMI26_UNKNOWN;
+#endif
     r->status = C7_ENV;
     if (umi26_snapshot.core != 0 || umi26_snapshot.level != 1 ||
         READ_SYSREG(CNTFRQ_EL0) != 19200000 || !umi26_prepare7()) return;
+#ifdef UMI26_FEATURES
+    umi26_feature0 = umi26_isar1_flags(READ_SYSREG(ID_AA64ISAR1_EL1));
+#endif
     int state = umi26_state7();
     if (state != 1) {
         r->status = state == 0 || state == 2 ? C7_BUSY : C7_QUERY_FAILED;
@@ -149,6 +176,10 @@ static void umi26_probe7(void)
         if (state == 1) {
             r->status = affinity == UMI26_TARGET && umi26_reply7.el == 4 &&
                         (granule == 1 || granule == 2) ? C7_OK : C7_INVALID;
+#ifdef UMI26_FEATURES
+            if (r->status == C7_OK)
+                umi26_feature7 = umi26_isar1_flags(umi26_reply7.isar1);
+#endif
             return;
         }
         if (state != 0 && state != 2) {

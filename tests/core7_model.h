@@ -1,5 +1,6 @@
 /* Host-only PSCI service model. Keep all firmware instructions out. */
 #define UMI26_MODEL 1
+#define ID_AA64ISAR1_EL1 (1ULL << 4)
 #define PSCI_CPU_ON 0xc4000003u
 #define PSCI_AFFINITY_INFO 0xc4000004u
 static unsigned scenario, launches, polls;
@@ -36,6 +37,7 @@ static void umi26_refresh7(void)
     umi26_reply7.mpidr = scenario == 9 ? 0x80000600 : 0x80000700;
     umi26_reply7.el = scenario == 13 ? 8 : 4;
     umi26_reply7.mmfr = scenario == 14 ? 0 : 1 << 20;
+    umi26_reply7.isar1 = 1ULL << 28;
     umi26_reply7.cookie = scenario == 6 ? ticket ^ 1 : ticket;
     umi26_reply7.off_returned = scenario == 10;
 }

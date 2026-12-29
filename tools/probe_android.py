@@ -1,6 +1,6 @@
 """Inspect a single USB-connected Mi 10 through authorized, ordinary ADB shell reads.
 
-Only selected properties, display size and named device links are requested.
+Only selected properties, display size, CPU feature lists and named device links are requested.
 Does not request root, reboot, pull files, or write device storage.
 """
 import argparse
@@ -27,6 +27,32 @@ DMA_DEVICES = {
     "gpu_user": ("3da0000.qcom,kgsl-iommu:gfx3d_user", None),
     "gpu_secure": ("3da0000.qcom,kgsl-iommu:gfx3d_secure", None),
 }
+
+
+def collect_features(read):
+    """Android may expose only the common subset across CPUs, or omit PAC entirely."""
+    if read("getprop", "ro.product.device") != "umi":
+        raise ValueError("expected an authorized Xiaomi Mi 10 (umi)")
+    # Filter on the device. Never read the Serial or Hardware lines.
+    lines = read("grep", "-E", "'^(processor|Features)[[:space:]]*:'", "/proc/cpuinfo")
+    cpus = {}
+    current = None
+    for line in lines.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "processor" and re.fullmatch("[0-7]", value.strip()):
+            current = int(value)
+            if current in cpus:
+                raise ValueError("duplicate CPU report")
+            cpus[current] = None
+        elif key.strip() == "Features" and current is not None and cpus[current] is None:
+            flags = value.split()
+            cpus[current] = [name for name in ("paca", "pacg") if name in flags]
+        else:
+            raise ValueError("unexpected Android CPU report")
+    return {"cpu_rows": len(cpus), "feature_rows": sum(v is not None for v in cpus.values()),
+            "rows_reporting": {name: [i for i, v in cpus.items() if v and name in v]
+                               for name in ("paca", "pacg")},
+            "scope": "Android capability list only. Missing flags do not rule out hardware support."}
 
 
 def collect_dma(read):
@@ -94,7 +120,9 @@ def collect(read):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb", help="path to a trusted adb executable")
-    parser.add_argument("--dma", action="store_true", help="only inspect selected platform links")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dma", action="store_true", help="only inspect selected platform links")
+    mode.add_argument("--features", action="store_true", help="only check Android PAC feature flags")
     args = parser.parse_args()
 
     def read(*params, missing_ok=False):
@@ -107,7 +135,8 @@ def main():
         return run.stdout.strip()
 
     try:
-        result = collect_dma(read) if args.dma else collect(read)
+        inspect = collect_features if args.features else collect_dma if args.dma else collect
+        result = inspect(read)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

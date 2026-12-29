@@ -39,7 +39,7 @@ def stage(umi, darwin, tmp, xnu_probe=False):
     subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
     for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_labels5.h",
-                 "umi26_observe.h", "umi26_core7.h"):
+                 "umi26_observe.h", "umi26_core7.h", "umi26_labels6.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
     (tmp / "umi26_seed.h").write_bytes((ROOT / "loader/umi26_seed.h").read_bytes())
@@ -89,7 +89,7 @@ def isolate(tmp):
         (tmp / (name + ".inc")).write_text(source, encoding="utf-8")
 
 
-def verify_efi(data, core7=False):
+def verify_efi(data, core7=False, features=False):
     if len(data) < 64 or data[:2] != b"MZ":
         raise ValueError("missing DOS header")
     pe = struct.unpack_from("<I", data, 60)[0]
@@ -101,6 +101,7 @@ def verify_efi(data, core7=False):
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
+                 b"UMI26 1024 RAM MENU ZH-06" if features else
                  b"UMI26 1024 RAM MENU ZH-05" if core7 else b"UMI26 1024 RAM MENU ZH-04"):
         if word not in data:
             raise ValueError(f"missing expected loader string: {word!r}")
@@ -142,26 +143,32 @@ def check(tmp, menu=None, xnu_boot=None):
                     "-DUMI26_CORE7", "-I", str(tmp), str(ROOT / "tests/umi26_host.c"),
                     "-o", "core-test"], cwd=tmp, check=True)
     subprocess.run([str(tmp / "core-test"), *command[1:]], cwd=tmp, check=True, timeout=15)
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-DUMI26_CORE7", "-DUMI26_FEATURES", "-I", str(tmp),
+                    str(ROOT / "tests/umi26_host.c"), "-o", "feature-test"], cwd=tmp, check=True)
+    subprocess.run([str(tmp / "feature-test"), *command[1:]], cwd=tmp, check=True, timeout=15)
 
 
-def build(tmp, headers, core7=False, xnu_probe=False):
+def build(tmp, headers, core7=False, xnu_probe=False, features=False):
     for name in ("identity.h", "owner_key.h", "darwin_identity.h"):
         if not (headers / name).is_file():
             raise ValueError(f"missing local UMI prerequisite: {name}")
     subprocess.run(["clang", "--target=aarch64-unknown-windows", "-ffreestanding",
                     "-fno-builtin", "-fno-stack-protector", "-fshort-wchar", "-mgeneral-regs-only",
                     "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                    "-Wno-unused-function", "-DLOADER_UMI", *(["-DUMI26_CORE7"] if core7 else []),
+                    "-Wno-unused-function", "-DLOADER_UMI", *(["-DUMI26_CORE7"] if core7 or features else []),
+                    *(["-DUMI26_FEATURES"] if features else []),
                     "-I", str(headers.resolve()),
                     "-c", "loader.c", "-o", "umi26.obj"], cwd=tmp, check=True)
     subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main",
                     "/nodefaultlib", "/base:0xA1000000", "/timestamp:0",
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
-    verify_efi(data, core7)
+    verify_efi(data, core7, features)
     if xnu_probe and b"EFI RNG supplied 256 bytes" not in data:
         raise ValueError("missing XNU entropy adapter")
     out = ROOT / "out" / ("umi26-xnu-probe" if xnu_probe else
+                          "umi26-ram-06" if features else
                           "umi26-ram-05" if core7 else "umi26-ram-04")
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "loader.efi"
@@ -175,18 +182,22 @@ def main():
     parser.add_argument("--umi", required=True, type=Path)
     parser.add_argument("--darwin", required=True, type=Path)
     parser.add_argument("--headers", type=Path, help="also link EFI using pre-existing UMI headers")
-    parser.add_argument("--core7", action="store_true", help="ZH-05 one-shot PSCI core test")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--core7", action="store_true", help="ZH-05 one-shot PSCI core test")
+    profile.add_argument("--features", action="store_true", help="ZH-06 core 0/7 feature report")
     parser.add_argument("--xnu-probe", action="store_true", help="separate offline 256-byte RNG build")
     parser.add_argument("--check-menu", type=Path, help="test a locally packed menu.payload in C")
     parser.add_argument("--xnu-boot", type=Path, help="also compare against Apple's ARM64 boot.h")
     args = parser.parse_args()
+    if args.features and args.xnu_probe:
+        parser.error("ZH-06 is a menu-only diagnostic, use --core7 for the offline XNU probe")
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-") as work:
             tmp = Path(work)
             stage(args.umi, args.darwin, tmp, args.xnu_probe)
             check(tmp, args.check_menu, args.xnu_boot)
             if args.headers:
-                build(tmp, args.headers, args.core7, args.xnu_probe)
+                build(tmp, args.headers, args.core7, args.xnu_probe, args.features)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
