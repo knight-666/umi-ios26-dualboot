@@ -1,0 +1,59 @@
+/* U6: one read-only fastboot variable. Never dispatch to the command server.
+ * One event per tick. An outstanding transfer cannot hold up the menu timer. */
+#ifndef UMI26_REPORT_H
+#define UMI26_REPORT_H
+enum umi26_io { U6_IDLE, U6_RX, U6_TX };
+static enum umi26_io umi26_io_state;
+
+static uint8_t umi26_report_digit(unsigned flags)
+{
+    return flags < 4 ? (uint8_t)('0' + flags) : 'X';
+}
+
+static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *out)
+{
+    static const char query[] = "getvar:umi26-report";
+    static const char unsupported[] = "FAILread only";
+    static const char reply[] = "OKAYU6-000-X-X";
+    if (length != sizeof(query) - 1 || memcmp(request, query, sizeof(query) - 1)) {
+        memcpy(out, unsupported, sizeof(unsupported) - 1);
+        return sizeof(unsupported) - 1;
+    }
+    const struct umi26_probe *r = &umi26_result7;
+    unsigned status = r->status <= C7_QUERY_FAILED ? r->status : C7_INVALID;
+    unsigned detail = r->code < 100 ? r->code : 99;
+    memcpy(out, reply, sizeof(reply) - 1);
+    out[7] = '0' + status;
+    out[8] = '0' + detail / 10;
+    out[9] = '0' + detail % 10;
+    out[11] = umi26_report_digit(umi26_feature0);
+    if (status == C7_OK) out[13] = umi26_report_digit(umi26_feature7);
+    return sizeof(reply) - 1;
+}
+
+static void umi26_report_tick(void)
+{
+    uint32_t msg = UsbDeviceEventNoEvent;
+    uint64_t size = 0;
+    usb_device_event_data event = {0};
+    if (EFI_ERROR(USB->handle_event(&msg, &size, &event))) return;
+    if (msg == UsbDeviceEventDeviceStateChange) {
+        usb_connected = event.device_state == UsbDeviceStateConnected;
+        umi26_io_state = U6_IDLE;
+    } else if (msg == UsbDeviceEventTransferNotification) {
+        uint8_t ep = event.transfer.endpoint_index;
+        if (umi26_io_state == U6_IDLE || ep != (umi26_io_state == U6_RX ? USB_EP_OUT : USB_EP_IN))
+            return;
+        umi26_io_state = U6_IDLE;
+        uint64_t n = event.transfer.bytes_completed;
+        if (ep == USB_EP_OUT && event.transfer.status == UsbDeviceTransferStatusCompleteOK &&
+            n && n <= 511 && usb_connected) {
+            unsigned bytes = umi26_answer(usb_rx_buf, n, usb_tx_buf);
+            if (!EFI_ERROR(USB->send(USB_EP_IN, bytes, usb_tx_buf))) umi26_io_state = U6_TX;
+            return;
+        }
+    }
+    if (usb_connected && umi26_io_state == U6_IDLE &&
+        !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) umi26_io_state = U6_RX;
+}
+#endif

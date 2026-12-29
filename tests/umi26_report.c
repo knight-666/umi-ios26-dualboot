@@ -1,0 +1,113 @@
+/* Exercise the production U6 event pump with a single mock USB controller. */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define EFI_ERROR(x) ((x) != 0)
+enum { USB_EP_OUT = 1, USB_EP_IN = 129, UsbDeviceEventNoEvent = 0,
+       UsbDeviceEventDeviceStateChange = 1, UsbDeviceEventTransferNotification = 2,
+       UsbDeviceStateConnected = 0, UsbDeviceTransferStatusCompleteOK = 1 };
+enum { C7_OK = 1, C7_INVALID = 6, C7_QUERY_FAILED = 8 };
+static struct umi26_probe { unsigned status, code; } umi26_result7 = {1, 0};
+static unsigned umi26_feature0 = 1, umi26_feature7 = 2;
+static uint8_t usb_rx_buf[512], usb_tx_buf[512];
+static int usb_connected;
+typedef union {
+    uint32_t device_state;
+    struct { uint32_t status; uint8_t endpoint_index; uint64_t bytes_completed; } transfer;
+} usb_device_event_data;
+static usb_device_event_data pending;
+static unsigned msg, polls, sends, last_size, fail_send, fail_event;
+static int poll_one(uint32_t *type, uint64_t *size, usb_device_event_data *data)
+{
+    (void)size;
+    ++polls;
+    *type = msg;
+    *data = pending;
+    msg = UsbDeviceEventNoEvent;
+    return fail_event;
+}
+static int send_one(uint8_t ep, uint64_t len, void *buf)
+{
+    assert((ep == USB_EP_OUT && len == 511 && buf == usb_rx_buf) ||
+           (ep == USB_EP_IN && len <= 64 && buf == usb_tx_buf));
+    ++sends;
+    last_size = (unsigned)len;
+    return fail_send;
+}
+static struct controller {
+    int (*send)(uint8_t, uint64_t, void *);
+    int (*handle_event)(uint32_t *, uint64_t *, usb_device_event_data *);
+} mock = {send_one, poll_one}, *USB = &mock;
+
+#include "../loader/umi26_report.h"
+
+static void link_state(unsigned state)
+{
+    msg = UsbDeviceEventDeviceStateChange;
+    pending.device_state = state;
+    umi26_report_tick();
+}
+static void complete(uint8_t ep, uint64_t n, uint32_t status)
+{
+    msg = UsbDeviceEventTransferNotification;
+    pending.transfer.endpoint_index = ep;
+    pending.transfer.bytes_completed = n;
+    pending.transfer.status = status;
+    umi26_report_tick();
+}
+int main(void)
+{
+    const char query[] = "getvar:umi26-report";
+    memcpy(usb_rx_buf, query, sizeof(query));
+    for (unsigned i = 0; i < 5000; ++i) umi26_report_tick();
+    assert(!sends && polls == 5000);
+    link_state(0);
+    assert(umi26_io_state == U6_RX && sends == 1);
+    complete(USB_EP_IN, 14, 1);
+    assert(umi26_io_state == U6_RX && sends == 1);
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(umi26_io_state == U6_TX && last_size == 14);
+    assert(!memcmp(usb_tx_buf, "OKAYU6-100-1-2", 14));
+    printf("umi26-report: %.*s\n", 10, (const char *)usb_tx_buf + 4);
+    unsigned start = polls;
+    for (unsigned i = 0; i < 5000; ++i) umi26_report_tick();
+    assert(polls == start + 5000 && sends == 2);
+    link_state(1);
+    complete(USB_EP_IN, 14, 1);
+    assert(umi26_io_state == U6_IDLE && !usb_connected && sends == 2);
+    link_state(0);
+    complete(USB_EP_OUT, 512, 1);
+    complete(USB_EP_OUT, 0, 1);
+    complete(USB_EP_OUT, sizeof(query) - 1, 2);
+    assert(umi26_io_state == U6_RX);
+    const char *invalid[] = {"getvar:all", "reboot", "download:00000001",
+                             "oem run", "getvar:umi26-report-more", "getvar:umi26-repor"};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        memcpy(usb_rx_buf, invalid[i], strlen(invalid[i]));
+        complete(USB_EP_OUT, strlen(invalid[i]), 1);
+        assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
+        complete(USB_EP_IN, 13, 1);
+        assert(umi26_io_state == U6_RX);
+    }
+    memcpy(usb_rx_buf, query, sizeof(query));
+    complete(USB_EP_OUT, sizeof(query), 1);
+    assert(!memcmp(usb_tx_buf, "FAIL", 4));
+    complete(USB_EP_IN, 13, 1);
+    umi26_result7.status = 7;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(!memcmp(usb_tx_buf, "OKAYU6-700-1-X", 14));
+    complete(USB_EP_IN, 14, 1);
+    fail_send = 1;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(umi26_io_state == U6_IDLE);
+    fail_send = 0;
+    fail_event = 1;
+    umi26_report_tick();
+    assert(umi26_io_state == U6_IDLE);
+    fail_event = 0;
+    umi26_report_tick();
+    assert(umi26_io_state == U6_RX);
+    puts("PASS: U6 read-only USB events, stalled host, disconnect, malformed requests and recovery");
+}

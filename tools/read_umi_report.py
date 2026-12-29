@@ -1,0 +1,72 @@
+"""Wait for one U6 report. No reboot, boot, flash, ADB or write commands."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+REPORT = re.compile(r"(?:\(bootloader\)\s*)?umi26-report:\s*U6-([1-8]\d\d)-([0-3X])-([0-3X])")
+COMMAND = ("-s", "UMI26U06", "getvar", "umi26-report")
+
+
+def decode(value):
+    if value == "X":
+        return None
+    return {"address_reported": bool(int(value) & 1), "generic_reported": bool(int(value) & 2)}
+
+
+def parse_report(text):
+    lines = [line.strip() for line in text.splitlines() if "umi26-report:" in line]
+    match = REPORT.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError("missing, ambiguous or invalid U6 response")
+    code, core0, core7 = match.groups()
+    if (int(code) // 100 in (1, 2, 5, 6, 7) and code[1:] != "00" or
+            (code != "100" and core7 != "X") or
+            (code == "200" and core0 != "X")):
+        raise ValueError("inconsistent U6 response")
+    return {"diagnostic": "U6", "status": int(code), "core7_cycle_ok": code == "100",
+            "core0": decode(core0), "core7": decode(core7),
+            "scope": "ISAR1 only. Does not establish arm64e support or Android recovery."}
+
+
+def collect(fastboot, timeout):
+    if not 1 <= timeout <= 300:
+        raise ValueError("timeout must be 1 to 300 seconds")
+    end = time.monotonic() + timeout
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("U6 report unavailable. No phone action taken.")
+        try:
+            run = subprocess.run([fastboot, *COMMAND], capture_output=True,
+                                 encoding="utf-8", errors="replace", timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("U6 report unavailable. No phone action taken.") from None
+        if run.returncode == 0:
+            return parse_report(run.stdout + "\n" + run.stderr)
+        time.sleep(min(0.5, max(0, end - time.monotonic())))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fastboot", default="fastboot", help="trusted platform-tools fastboot")
+    parser.add_argument("--timeout", type=int, default=150)
+    parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
+    args = parser.parse_args()
+    try:
+        result = collect(args.fastboot, args.timeout)
+        rendered = json.dumps(result, indent=2)
+        print(rendered)
+        if args.save:
+            folder = Path(__file__).resolve().parents[1] / "local"
+            folder.mkdir(exist_ok=True)
+            with (folder / f"u6-{time.time_ns()}.json").open("x", encoding="utf-8") as stream:
+                stream.write(rendered + "\n")
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

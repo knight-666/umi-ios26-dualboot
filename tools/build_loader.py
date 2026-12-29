@@ -39,7 +39,7 @@ def stage(umi, darwin, tmp, xnu_probe=False):
     subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
                    cwd=tmp, input=(ROOT / "loader/umi26.patch").read_bytes(), check=True)
     for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_labels5.h",
-                 "umi26_observe.h", "umi26_core7.h", "umi26_labels6.h"):
+                 "umi26_observe.h", "umi26_core7.h", "umi26_labels6.h", "umi26_report.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
     (tmp / "umi26_seed.h").write_bytes((ROOT / "loader/umi26_seed.h").read_bytes())
@@ -89,7 +89,42 @@ def isolate(tmp):
         (tmp / (name + ".inc")).write_text(source, encoding="utf-8")
 
 
-def verify_efi(data, core7=False, features=False):
+def report_source(source):
+    """Adapt only the pinned local loader. Exclude its full fastboot command loop."""
+    serial = "static const uint8_t usb_str_serial[18] = "
+    if source.count(serial) != 1:
+        raise ValueError("unexpected USB serial descriptor")
+    line = next(s for s in source.splitlines() if s.startswith(serial))
+    descriptor = "{18, 3, " + ", ".join(str(ord(c)) + ", 0" for c in "UMI26U06") + "};"
+    changes = (
+        (line, serial + descriptor),
+        ("static int download_to_ramdisk;", ""),
+        ("usb_wait_for_link();", "usb_connected = 0;"),
+        ('#include "rammenu.c"', '#include "rammenu.c"\n#include "umi26_report.h"'),
+        ("if (!pi.usb_mode) {", "if (pi.usb_mode) return 0x8000000000000003ULL;\n\t{"),
+        ("umi26_preview_start();", "umi26_preview_start();\n\t\tint report = usb_start();"),
+        ("while (umi26_preview_waiting()) {",
+         "while (umi26_preview_waiting()) {\n\t\t\tif (report) umi26_report_tick();"),
+    )
+    for old, new in changes:
+        if source.count(old) != 1:
+            raise ValueError("unexpected USB report integration point")
+        source = source.replace(old, new)
+    marker = "\n\tumi_ram_menu_mode = 1;\n\tif (usb_start()) {"
+    if source.count(marker) != 1 or not source.endswith("\treturn 0;\n}\n"):
+        raise ValueError("unexpected end of UMI entry point")
+    body, removed = source.split(marker)
+    if removed.count("usb_command_loop();") != 1 or "umi26_report_tick();" not in body:
+        raise ValueError("could not isolate the USB report loop")
+    # Remove the general command dispatcher even from unused code paths.
+    dispatch = between(body, "fb_command(char *cmd)\n{", "static void\nusb_poll_command(void)")
+    if dispatch.count('"download:"') < 1 or dispatch.count('"oem run"') < 1:
+        raise ValueError("unexpected general USB dispatcher")
+    body = body.replace(dispatch, "fb_command(char *cmd)\n{\n\t(void)cmd;\n}\n\n")
+    return body + "\n}\n"
+
+
+def verify_efi(data, core7=False, features=False, report=False):
     if len(data) < 64 or data[:2] != b"MZ":
         raise ValueError("missing DOS header")
     pe = struct.unpack_from("<I", data, 60)[0]
@@ -101,10 +136,15 @@ def verify_efi(data, core7=False, features=False):
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
+                 b"UMI26 1024 RAM MENU ZH-U6" if report else
                  b"UMI26 1024 RAM MENU ZH-06" if features else
                  b"UMI26 1024 RAM MENU ZH-05" if core7 else b"UMI26 1024 RAM MENU ZH-04"):
         if word not in data:
             raise ValueError(f"missing expected loader string: {word!r}")
+    if report and ("UMI26U06".encode("utf-16le") not in data or b"OKAYU6-" not in data):
+        raise ValueError("missing diagnostic USB identity or report")
+    if report and any(word in data for word in (b"download:", b"oem run", b"oem survey")):
+        raise ValueError("unexpected command dispatcher in read-only diagnostic")
 
 
 def check_xnu(tmp, header):
@@ -122,6 +162,9 @@ def check_xnu(tmp, header):
 
 def check(tmp, menu=None, xnu_boot=None):
     isolate(tmp)
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
+                    str(ROOT / "tests/umi26_report.c"), "-o", "report-test"], cwd=tmp, check=True)
+    subprocess.run([str(tmp / "report-test")], cwd=tmp, check=True, capture_output=True, timeout=5)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
                     "-I", str(tmp), str(ROOT / "tests/umi26_seed.c"), "-o", "seed-test"],
                    cwd=tmp, check=True)
@@ -149,7 +192,11 @@ def check(tmp, menu=None, xnu_boot=None):
     subprocess.run([str(tmp / "feature-test"), *command[1:]], cwd=tmp, check=True, timeout=15)
 
 
-def build(tmp, headers, core7=False, xnu_probe=False, features=False):
+def build(tmp, headers, core7=False, xnu_probe=False, features=False, report=False):
+    if report:
+        features = True
+        loader = tmp / "loader.c"
+        loader.write_text(report_source(loader.read_text()))
     for name in ("identity.h", "owner_key.h", "darwin_identity.h"):
         if not (headers / name).is_file():
             raise ValueError(f"missing local UMI prerequisite: {name}")
@@ -158,16 +205,18 @@ def build(tmp, headers, core7=False, xnu_probe=False, features=False):
                     "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                     "-Wno-unused-function", "-DLOADER_UMI", *(["-DUMI26_CORE7"] if core7 or features else []),
                     *(["-DUMI26_FEATURES"] if features else []),
+                    *(["-DUMI26_USB_REPORT"] if report else []),
                     "-I", str(headers.resolve()),
                     "-c", "loader.c", "-o", "umi26.obj"], cwd=tmp, check=True)
     subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main",
                     "/nodefaultlib", "/base:0xA1000000", "/timestamp:0",
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
-    verify_efi(data, core7, features)
+    verify_efi(data, core7, features, report)
     if xnu_probe and b"EFI RNG supplied 256 bytes" not in data:
         raise ValueError("missing XNU entropy adapter")
     out = ROOT / "out" / ("umi26-xnu-probe" if xnu_probe else
+                          "umi26-ram-u6" if report else
                           "umi26-ram-06" if features else
                           "umi26-ram-05" if core7 else "umi26-ram-04")
     out.mkdir(parents=True, exist_ok=True)
@@ -185,11 +234,12 @@ def main():
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--core7", action="store_true", help="ZH-05 one-shot PSCI core test")
     profile.add_argument("--features", action="store_true", help="ZH-06 core 0/7 feature report")
+    profile.add_argument("--usb-report", action="store_true", help="U6 read-only USB feature report")
     parser.add_argument("--xnu-probe", action="store_true", help="separate offline 256-byte RNG build")
     parser.add_argument("--check-menu", type=Path, help="test a locally packed menu.payload in C")
     parser.add_argument("--xnu-boot", type=Path, help="also compare against Apple's ARM64 boot.h")
     args = parser.parse_args()
-    if args.features and args.xnu_probe:
+    if (args.features or args.usb_report) and args.xnu_probe:
         parser.error("ZH-06 is a menu-only diagnostic, use --core7 for the offline XNU probe")
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-") as work:
@@ -197,7 +247,7 @@ def main():
             stage(args.umi, args.darwin, tmp, args.xnu_probe)
             check(tmp, args.check_menu, args.xnu_boot)
             if args.headers:
-                build(tmp, args.headers, args.core7, args.xnu_probe, args.features)
+                build(tmp, args.headers, args.core7, args.xnu_probe, args.features, args.usb_report)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

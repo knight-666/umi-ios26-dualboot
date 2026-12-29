@@ -5,7 +5,9 @@
 #include "umi26_observe.h"
 #ifdef UMI26_CORE7
 #include "umi26_core7.h"
-#ifdef UMI26_FEATURES
+#ifdef UMI26_USB_REPORT
+#define UMI26_MENU_ID "ZH-U6"
+#elif defined(UMI26_FEATURES)
 #define UMI26_MENU_ID "ZH-06"
 #else
 #define UMI26_MENU_ID "ZH-05"
@@ -104,6 +106,9 @@ umi26_paint(unsigned seconds, int returning, int ios)
     if (full) {
         umi26_rect(0, 0, 1080, 2340, bg);
         umi26_rect(92, 150, 30, 30, accent);
+#ifdef UMI26_USB_REPORT
+        umi26_rect(958, 150, 30, 30, accent);
+#endif
 #ifdef UMI26_CORE7
         const struct caption *const results[] = {
             &zh_waiting7, &zh_pass7, &zh_env7, &zh_busy7, &zh_refused7,
