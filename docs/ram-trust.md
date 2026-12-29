@@ -21,13 +21,13 @@
 | 检查项 | 诊断读取的内容 | 结果的含义 |
 | --- | --- | --- |
 | [Image4](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/libkern/libkern/img4/interface.h) | 本地头文件版本 20，版本一致才读默认运行环境 | 版本不一致时提示复查。版本相等是本诊断的保守限制 |
-| [AMFI](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/libkern/libkern/amfi/amfi.h) | 本地 AMFI 头文件版本 7，TrustCache 头文件版本 4。检查 TrustCache 版本 2 至 4 的 loadModule、load、query 和 getCapabilities | 只判断四个入口是否存在。未验证函数行为和整个结构布局 |
+| [AMFI](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/libkern/libkern/amfi/amfi.h) | 本地 AMFI 头文件版本 7，TrustCache 头文件版本 4。只在 TrustCache 版本为 4 时检查 loadModule、load、query、getCapabilities 和 checkRuntimeForUUID | [四版实测](ram-trust-abi.md)发现版本 3 与 4 的 UUID 查询位置不同。版本门槛只用于诊断，未改变 XNU 原有检查 |
 
 日志中的 missing 表示未注册，check ABI 表示版本需复查，no API 表示缺少所查入口，present 只表示入口存在。头文件版本不代表已经安装的服务版本。
 
 [小米 10 的 MiniAMFI](https://github.com/JopangJovan/hackios-xnu-kernel-umi/blob/30cc789da2fab3bce00bdcc8b9d016ae9df4f9d7/xnu/files/libkern/amfi/miniamfi.c)和 [HakiOS common 的 MiniAMFI](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/security/amfi/miniamfi.c)都能看到 AMFI 注册和上述四个字段。两份文件中均未找到 Image4 注册调用。[小米 10 至尊版的进度记录](https://github.com/ClEirayiya/MI10U-ios26/blob/d7ed7c3eb49ef293559cb31c5b78ede7ccd3a3a0f90537cc04be37140a5fc582/docs/cas-ios26-status.md)可用于对照启动阶段。此次检查的公开材料中，尚未找到可以在本配置复现完整验签的两项服务组合。
 
-本地构建使用的五份 TrustCache 兼容头文件与 XNU 8796.121.2 相同，见[来源校验](../tools/prepare_umi_xnu.py)。下一步需要有授权且支持真实验证的实现，逐项核对结构布局、函数签名和注册时机，再用合法签名样本与应拒绝的无效样本测试。此次没有引入外部验证实现，也没有修改安全策略。
+本地构建使用的五份 TrustCache 兼容头文件与 XNU 8796.121.2 相同，见[来源校验](../tools/prepare_umi_xnu.py)。目前已在编译时核对 14 个共用函数签名和部分结构布局。还需要有授权且支持真实验证的实现，核对提供方的实际构建配置和注册时机，再用合法签名样本与应拒绝的无效样本测试。此次没有引入外部验证实现，也没有修改安全策略。
 
 ## 复现
 

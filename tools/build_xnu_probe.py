@@ -89,7 +89,7 @@ def compile_board(tmp, src, tree, common=False):
 def compile_component(tmp, src, tree, board_dir, template, *, virt=False):
     """Compile a board component using only the selected UMI object's macros."""
     obj = tree / "BUILD/obj"
-    bsd = template in ("bsd_init", "kern_mib")
+    bsd = template in ("bsd_init", "kern_mib", "kern_trustcache")
     assembly = template == "start"
     subsystem = "osfmk" if template in ("start", "machine_routines") else ("bsd" if bsd else "pexpert")
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"

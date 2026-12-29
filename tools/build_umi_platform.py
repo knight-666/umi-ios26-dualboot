@@ -91,7 +91,7 @@ def build(tree, source, out, virt=False):
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
-        compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_mib")
+        compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_trustcache")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
         out.mkdir()

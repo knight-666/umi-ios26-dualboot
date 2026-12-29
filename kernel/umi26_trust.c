@@ -4,10 +4,7 @@
 #include <libkern/amfi/amfi.h>
 #include "umi26_trust.h"
 
-/* Recheck the field selection if any of the input headers change. */
-_Static_assert(IMG4_INTERFACE_VERSION == 20, "review Image4 API");
-_Static_assert(KERN_AMFI_INTERFACE_VERSION == 7, "review AMFI API");
-_Static_assert(TRUST_CACHE_INTERFACE_VERSION == 4, "review TrustCache API");
+#include "umi26_trust_abi.h"
 
 void
 umi26_trust_sample(char *log)
@@ -26,10 +23,13 @@ umi26_trust_sample(char *log)
     }
     if (integrity) {
         const TrustCacheInterface_t *tc = &integrity->TrustCache;
-        if (tc->version < 2 || tc->version > TRUST_CACHE_INTERFACE_VERSION)
+        /* In v3 the UUID lookup sits at a different offset. Inspect the
+         * version first, without touching the remainder of an older table. */
+        if (tc->version != TRUST_CACHE_INTERFACE_VERSION)
             amfi_state = UMI26_REVISION;
         else
-            amfi_state = tc->loadModule && tc->load && tc->query && tc->getCapabilities
+            amfi_state = tc->loadModule && tc->load && tc->query && tc->getCapabilities &&
+                tc->checkRuntimeForUUID
                 ? UMI26_PRESENT : UMI26_NO_RUNTIME;
     }
     umi26_service_lines(log, image_state, amfi_state);
