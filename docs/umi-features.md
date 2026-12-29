@@ -8,6 +8,10 @@
 
 [小米 10 至尊版的移植记录](https://github.com/ClEirayiya/MI10U-ios26/blob/d7ed7c3eb49ef293559cb31c5b78ede7ccd3a3a0f90537cc04be37140a5fc582/docs/cas-ios26-status.md)涉及另一套启动环境，报告了部分桌面画面及 SpringBoard 崩溃。它没有证明标准版能直接装入 UniXNU 的 arm64e 组件。本项目当前的无扩展 ARM64 实验内核可以独立测试。
 
+## 真机结果
+
+[U6 真机回传](umi-usb-report.md)状态码为 100。核心 0 和核心 7 的地址认证、通用认证均为“未报告”。自动返回安卓后复查，8 条功能记录仍未列出 paca 和 pacg。暂不能把依赖原生指针认证的 arm64e 组件当作本机可用的输入。这个结果不影响单独测试当前 ARM64 实验内核。
+
 ## 两种检查
 
 在电脑上用已获授权的 USB 连接执行 `python tools/probe_android.py --features`。只在设备代号是 umi 时筛选处理器序号和 Features 行。安卓可能显示全机共有的能力集合。此次读到 8 条处理器记录和 8 条功能记录，均未列出 paca、pacg。缺少标志本身不能判定硬件不支持。

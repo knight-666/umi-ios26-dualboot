@@ -6,11 +6,48 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.read_umi_report import collect, parse_report
+from tools.read_umi_report import android_session, collect, observe_return, parse_report, watch
 from tools.build_loader import report_source
 
 
 class ReportTests(unittest.TestCase):
+    def test_u6_100_without_reported_flags(self):
+        result = parse_report("umi26-report: U6-100-0-0")
+        self.assertTrue(result["core7_cycle_ok"])
+        for core in ("core0", "core7"):
+            self.assertEqual(result[core], {"address_reported": False, "generic_reported": False})
+
+    def test_session_requires_completed_android_boot(self):
+        replies = ["device", "umi", "unit", "0"]
+        with patch("tools.read_umi_report.subprocess.run", side_effect=[
+                subprocess.CompletedProcess([], 0, x, "") for x in replies]) as run:
+            self.assertIsNone(android_session("adb"))
+        self.assertEqual(run.call_args.args[0], ["adb", "-d", "shell", "getprop", "sys.boot_completed"])
+
+    def test_recovery_rejects_wrong_phone_or_same_boot(self):
+        sequence = [None, ("other", "new"), ("umi1", "old"), ("umi1", "new")]
+        with patch("tools.read_umi_report.android_session", side_effect=sequence) as session, \
+                patch("tools.read_umi_report.time.sleep"):
+            self.assertTrue(observe_return("adb", ("umi1", "old")))
+            self.assertEqual(session.call_count, 4)
+
+    def test_missing_usb_report_still_checks_recovery(self):
+        with patch("tools.read_umi_report.android_session", return_value=("device-a", "boot-a")), \
+                patch("tools.read_umi_report.collect", side_effect=TimeoutError), \
+                patch("tools.read_umi_report.observe_return", return_value=True), patch("builtins.print"):
+            result = watch("adb", "fastboot", 1)
+        self.assertEqual(result, {"diagnostic": "U6", "status": None, "android_return_confirmed": True})
+
+    def test_report_alone_cannot_confirm_recovery(self):
+        report = parse_report("umi26-report: U6-100-0-0")
+        with patch("tools.read_umi_report.android_session", return_value=("device-a", "boot-a")), \
+                patch("tools.read_umi_report.collect", return_value=report), \
+                patch("tools.read_umi_report.observe_return", return_value=False), patch("builtins.print"):
+            result = watch("adb", "fastboot", 1)
+        self.assertFalse(result["android_return_confirmed"])
+        self.assertNotIn("device-a", str(result))
+        self.assertNotIn("boot-a", str(result))
+
     @unittest.skipUnless(shutil.which("clang"), "requires clang")
     def test_controller_to_parser(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,4 +1,4 @@
-"""Wait for one U6 report. No reboot, boot, flash, ADB or write commands."""
+"""Read a U6 report and optionally observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -49,14 +49,67 @@ def collect(fastboot, timeout):
         time.sleep(min(0.5, max(0, end - time.monotonic())))
 
 
+def android_session(adb):
+    """Return a transient identity only for a fully booted USB umi. Never log it."""
+    def read(*args):
+        try:
+            run = subprocess.run([adb, "-d", *args], capture_output=True, timeout=3,
+                                 encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired:
+            return ""
+        return run.stdout.strip() if run.returncode == 0 else ""
+
+    if read("get-state") != "device" or read("shell", "getprop", "ro.product.device") != "umi":
+        return None
+    serial = read("get-serialno")
+    if not serial or serial == "unknown" or read("shell", "getprop", "sys.boot_completed") != "1":
+        return None
+    boot = read("shell", "cat", "/proc/sys/kernel/random/boot_id").lower()
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot):
+        return None
+    if serial == read("get-serialno"):
+        return serial, boot
+    return None
+
+
+def observe_return(adb, before, timeout=210):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = android_session(adb)
+        if now and now[0] == before[0] and now[1] != before[1]:
+            return True
+        time.sleep(2)
+    return False
+
+
+def watch(adb, fastboot, timeout):
+    before = android_session(adb)
+    if before is None:
+        raise ValueError("start observation with one authorized, fully booted USB umi")
+    print("Ready for U6. Receiver will not initiate a reboot.", flush=True)
+    try:
+        result = collect(fastboot, timeout)
+    except (TimeoutError, ValueError):
+        result = {"diagnostic": "U6", "status": None}
+    print("Waiting for Android. Report status:", result["status"], flush=True)
+    result["android_return_confirmed"] = observe_return(adb, before)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fastboot", default="fastboot", help="trusted platform-tools fastboot")
     parser.add_argument("--timeout", type=int, default=150)
+    parser.add_argument("--watch-android", metavar="ADB", help="observe the same umi before and after U6")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
     try:
-        result = collect(args.fastboot, args.timeout)
+        if not 1 <= args.timeout <= 300:
+            parser.error("timeout must be 1 to 300 seconds")
+        if args.watch_android:
+            result = watch(args.watch_android, args.fastboot, args.timeout)
+        else:
+            result = collect(args.fastboot, args.timeout)
         rendered = json.dumps(result, indent=2)
         print(rendered)
         if args.save:
@@ -64,6 +117,8 @@ def main():
             folder.mkdir(exist_ok=True)
             with (folder / f"u6-{time.time_ns()}.json").open("x", encoding="utf-8") as stream:
                 stream.write(rendered + "\n")
+        if result["status"] is None or result.get("android_return_confirmed") is False:
+            raise SystemExit(3)
     except (ValueError, OSError) as error:
         parser.error(str(error))
 
