@@ -3,7 +3,11 @@
 #ifndef UMI26_DRAW_H
 #define UMI26_DRAW_H
 #include "umi26_observe.h"
-#ifdef UMI26_CORE7
+#ifdef UMI26_MEMORY_TEST
+#include "umi26_memory.h"
+static unsigned umi26_memory_result = M7_NOT_RUN;
+#define UMI26_MENU_ID "ZH-M7"
+#elif defined(UMI26_CORE7)
 #include "umi26_core7.h"
 #ifdef UMI26_USB_REPORT
 #define UMI26_MENU_ID "ZH-U6"
@@ -21,7 +25,7 @@ struct caption {
     const char *data;
 };
 #include "umi26_labels.h"
-#ifdef UMI26_CORE7
+#if defined(UMI26_CORE7) || defined(UMI26_MEMORY_TEST)
 #include "umi26_labels5.h"
 #endif
 #ifdef UMI26_FEATURES
@@ -155,7 +159,13 @@ umi26_paint(unsigned seconds, int returning, int ios)
 #endif
         if (returning) umi26_label(92, 1710, &zh_return, accent, bg);
 #else
+#ifdef UMI26_MEMORY_TEST
+        umi26_label(152, 165, &zh_ram, accent, bg);
+        umi26_label(460, 165, &zh_code7, dim, bg);
+        umi26_number(740, 165, umi26_memory_result, light, bg);
+#else
         umi26_label(152, 165, &zh_version, accent, bg);
+#endif
         umi26_label(92, 330, &zh_title, light, bg);
         umi26_rect(92, 476, 896, 3, panel);
         umi26_label(92, 554, &zh_core, dim, bg);

@@ -1,4 +1,4 @@
-"""Read a U6 report and optionally observe Android recovery. Never initiate a boot."""
+"""Read a U6 or M7 report and optionally observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -8,6 +8,10 @@ import time
 
 REPORT = re.compile(r"(?:\(bootloader\)\s*)?umi26-report:\s*U6-([1-8]\d\d)-([0-3X])-([0-3X])")
 COMMAND = ("-s", "UMI26U06", "getvar", "umi26-report")
+MEMORY = ("-s", "UMI26M07", "getvar", "umi26-report")
+MEMORY_STATUS = ("reserved, verified and released", "unusable firmware memory map",
+                 "target range unavailable", "allocation failed", "unexpected allocation address",
+                 "ownership not confirmed", "release failed", "restoration not confirmed", "not run")
 
 
 def decode(value):
@@ -31,21 +35,34 @@ def parse_report(text):
             "scope": "ISAR1 only. Does not establish arm64e support or Android recovery."}
 
 
-def collect(fastboot, timeout):
+def parse_memory(text):
+    lines = [line.strip() for line in text.splitlines() if "umi26-report:" in line]
+    match = re.fullmatch(r"(?:\(bootloader\)\s*)?umi26-report:\s*M7-([0-8])", lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError("missing, ambiguous or invalid M7 response")
+    status = int(match[1])
+    return {"diagnostic": "M7", "status": status, "reservation_ok": status == 0,
+            "requested_mib": 2048, "result": MEMORY_STATUS[status],
+            "scope": "UEFI reservation only. No XNU execution or RAM pattern test."}
+
+
+def collect(fastboot, timeout, memory=False):
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be 1 to 300 seconds")
     end = time.monotonic() + timeout
+    command = MEMORY if memory else COMMAND
+    decoder = parse_memory if memory else parse_report
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError("U6 report unavailable. No phone action taken.")
+            raise TimeoutError("Report unavailable. No phone action taken.")
         try:
-            run = subprocess.run([fastboot, *COMMAND], capture_output=True,
+            run = subprocess.run([fastboot, *command], capture_output=True,
                                  encoding="utf-8", errors="replace", timeout=remaining)
         except subprocess.TimeoutExpired:
-            raise TimeoutError("U6 report unavailable. No phone action taken.") from None
+            raise TimeoutError("Report unavailable. No phone action taken.") from None
         if run.returncode == 0:
-            return parse_report(run.stdout + "\n" + run.stderr)
+            return decoder(run.stdout + "\n" + run.stderr)
         time.sleep(min(0.5, max(0, end - time.monotonic())))
 
 
@@ -82,15 +99,16 @@ def observe_return(adb, before, timeout=210):
     return False
 
 
-def watch(adb, fastboot, timeout):
+def watch(adb, fastboot, timeout, memory=False):
     before = android_session(adb)
     if before is None:
         raise ValueError("start observation with one authorized, fully booted USB umi")
-    print("Ready for U6. Receiver will not initiate a reboot.", flush=True)
+    profile = "M7" if memory else "U6"
+    print(f"Ready for {profile}. Receiver will not initiate a reboot.", flush=True)
     try:
-        result = collect(fastboot, timeout)
+        result = collect(fastboot, timeout, memory)
     except (TimeoutError, ValueError):
-        result = {"diagnostic": "U6", "status": None}
+        result = {"diagnostic": profile, "status": None}
     print("Waiting for Android. Report status:", result["status"], flush=True)
     result["android_return_confirmed"] = observe_return(adb, before)
     return result
@@ -100,24 +118,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fastboot", default="fastboot", help="trusted platform-tools fastboot")
     parser.add_argument("--timeout", type=int, default=150)
-    parser.add_argument("--watch-android", metavar="ADB", help="observe the same umi before and after U6")
+    parser.add_argument("--watch-android", metavar="ADB", help="observe the same umi before and after the menu")
+    parser.add_argument("--memory-test", action="store_true", help="only query the M7 reservation menu")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
     try:
         if not 1 <= args.timeout <= 300:
             parser.error("timeout must be 1 to 300 seconds")
         if args.watch_android:
-            result = watch(args.watch_android, args.fastboot, args.timeout)
+            result = watch(args.watch_android, args.fastboot, args.timeout, args.memory_test)
         else:
-            result = collect(args.fastboot, args.timeout)
+            result = collect(args.fastboot, args.timeout, args.memory_test)
         rendered = json.dumps(result, indent=2)
         print(rendered)
         if args.save:
             folder = Path(__file__).resolve().parents[1] / "local"
             folder.mkdir(exist_ok=True)
-            with (folder / f"u6-{time.time_ns()}.json").open("x", encoding="utf-8") as stream:
+            with (folder / f"{result['diagnostic'].lower()}-{time.time_ns()}.json").open("x", encoding="utf-8") as stream:
                 stream.write(rendered + "\n")
-        if result["status"] is None or result.get("android_return_confirmed") is False:
+        if (result["status"] is None or result.get("android_return_confirmed") is False or
+                result.get("reservation_ok") is False):
             raise SystemExit(3)
     except (ValueError, OSError) as error:
         parser.error(str(error))

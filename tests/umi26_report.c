@@ -8,9 +8,14 @@
 enum { USB_EP_OUT = 1, USB_EP_IN = 129, UsbDeviceEventNoEvent = 0,
        UsbDeviceEventDeviceStateChange = 1, UsbDeviceEventTransferNotification = 2,
        UsbDeviceStateConnected = 0, UsbDeviceTransferStatusCompleteOK = 1 };
+#ifdef UMI26_MEMORY_TEST
+enum { M7_NOT_RUN = 8 };
+static unsigned umi26_memory_result;
+#else
 enum { C7_OK = 1, C7_INVALID = 6, C7_QUERY_FAILED = 8 };
 static struct umi26_probe { unsigned status, code; } umi26_result7 = {1, 0};
 static unsigned umi26_feature0 = 1, umi26_feature7 = 2;
+#endif
 static uint8_t usb_rx_buf[512], usb_tx_buf[512];
 static int usb_connected;
 typedef union {
@@ -67,6 +72,19 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
+#ifdef UMI26_MEMORY_TEST
+    for (unsigned i = 0; i <= 9; ++i) {
+        umi26_memory_result = i;
+        complete(USB_EP_OUT, sizeof(query) - 1, 1);
+        assert(umi26_io_state == U6_TX && last_size == 8);
+        assert(!memcmp(usb_tx_buf, "OKAYM7-", 7) && usb_tx_buf[7] == '0' + (i > 8 ? 8 : i));
+        printf("umi26-report: %.*s\n", 4, (const char *)usb_tx_buf + 4);
+        complete(USB_EP_IN, 8, 1);
+    }
+    memcpy(usb_rx_buf, "getvar:all", 10);
+    complete(USB_EP_OUT, 10, 1);
+    assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
+#else
     complete(USB_EP_OUT, sizeof(query) - 1, 1);
     assert(umi26_io_state == U6_TX && last_size == 14);
     assert(!memcmp(usb_tx_buf, "OKAYU6-100-1-2", 14));
@@ -110,4 +128,5 @@ int main(void)
     umi26_report_tick();
     assert(umi26_io_state == U6_RX);
     puts("PASS: U6 read-only USB events, stalled host, disconnect, malformed requests and recovery");
+#endif
 }

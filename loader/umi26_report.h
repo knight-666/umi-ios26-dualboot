@@ -5,7 +5,21 @@
 enum umi26_io { U6_IDLE, U6_RX, U6_TX };
 static enum umi26_io umi26_io_state;
 
-#ifdef UMI26_QEMU_PROGRESS
+#ifdef UMI26_MEMORY_TEST
+static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *out)
+{
+    static const char query[] = "getvar:umi26-report";
+    static const char unsupported[] = "FAILread only";
+    static const char reply[] = "OKAYM7-8";
+    if (length != sizeof(query) - 1 || memcmp(request, query, sizeof(query) - 1)) {
+        memcpy(out, unsupported, sizeof(unsupported) - 1);
+        return sizeof(unsupported) - 1;
+    }
+    memcpy(out, reply, sizeof(reply) - 1);
+    if (umi26_memory_result <= M7_NOT_RUN) out[7] = '0' + umi26_memory_result;
+    return sizeof(reply) - 1;
+}
+#elif defined(UMI26_QEMU_PROGRESS)
 #include "umi26_progress.h"
 #else
 static uint8_t umi26_report_digit(unsigned flags)
