@@ -124,9 +124,16 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False):
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")
     language = ["-x", "assembler-with-cpp"] if assembly else ["-std=gnu11"]
+    codegen = ["-mgeneral-regs-only"]
+    if template == "kern_trustcache" and src.name == "kern_trustcache.c":
+        # This is an existing BSD unit, not early boot assembly. Preserve
+        # the original allocation and automatic variable initialization flags.
+        codegen = ["-fno-common", "-ftrivial-auto-var-init=zero", "-fno-strict-aliasing",
+                   "-fmerge-all-constants", "-fsigned-bitfields", "-momit-leaf-frame-pointer"]
+        language.extend(["-include", board_dir / "xnu_clang_compat.h"])
     subprocess.run(["clang", "--target=arm64-apple-ios26.0", *language, "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",
-                    "-mgeneral-regs-only", "-Werror", *warnings, "-include", config / "meta_features.h",
+                    *codegen, "-Werror", *warnings, "-include", config / "meta_features.h",
                     *macros, *("-I" + str(d) for d in includes), "-isystem", resource / "include",
                     "-MD", "-MF", deps, "-c", src, "-o", src.stem + ".o"],
                    cwd=tmp, env=env, check=True)

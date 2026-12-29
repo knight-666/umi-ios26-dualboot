@@ -13,7 +13,7 @@
 | [小米 10 板级配置](devices/umi/) | 已通过 HakiOS 上游的设备配置检查，已生成包含 umi 的配置表。仅声明基础平台信息，未启用外设特性，未指定存储写入区域 |
 | [中文启动菜单](docs/loader.md) | 第四版真机读到核心 0、EL1、支持 16 KiB 分页和 6336 MiB 连续内存段。已确认回到安卓 |
 | [核心 7 独立启动](docs/core7.md) | 第五版真机状态码 100。核心 0 监控，核心 7 在 EL1 回报、支持 16 KiB 分页并下线，随后回到安卓。未在手机上运行 XNU |
-| [Image4 和 AMFI](docs/ram-trust.md) | [四版接口对照](docs/ram-trust-abi.md)确认旧版信任缓存表与目标版布局不同。4 组 QEMU virt 测试均停在信任缓存初始化入口，两项服务都未注册，尚未执行签名验证 |
+| [Image4 和 AMFI](docs/ram-trust.md) | [四版接口对照](docs/ram-trust-abi.md)发现布局差异。8 组模拟启动已核对[64 字节运行时预留区](docs/ram-trust-storage.md)，其中 4 组 virt 测试到达信任缓存初始化入口。两项服务都未注册，尚未执行签名验证 |
 | [内核随机数服务](docs/ram-rng.md) | 4 组 QEMU virt 测试完成注册和内存管理的首次随机数请求，心跳任务已排队。未在手机测试 |
 | [中断与定时器](docs/ram-irq.md) | 单独的 QEMU virt 测试版在 4 组启动中处理 12 次虚拟定时器中断，进入 kernel_bootstrap。手机硬件中断未验证 |
 | [页表切换和心跳](docs/ram-heartbeat.md) | 小米 10 地址配置的 4 组 QEMU 测试通过。XNU 已切换到正式内核页表并完成内存初始化。停在中断控制器初始化入口。10 秒心跳仅用模拟时钟测过 |

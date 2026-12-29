@@ -31,7 +31,7 @@
 
 ## 复现
 
-按[中断实验](ram-irq.md)准备环境，按[随机数实验](ram-rng.md)设置 COMMON。请使用新目录重新编译。
+按[中断实验](ram-irq.md)准备环境，按[随机数实验](ram-rng.md)设置 COMMON。新版诊断还会检查[可写运行时内存](ram-trust-storage.md)，需要原 Linux 构建使用的兼容头文件和 llvm-objcopy。请使用新目录重新编译。
 
 ```sh
 cd "$LAB"

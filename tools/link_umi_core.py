@@ -103,6 +103,7 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         paths[paths.index(original)] = platform.resolve() / "start.o"
         for original, replacement in (
                 (board / "umi26_early.o", "umi26_early.o"),
+                (build / "bsd/RELEASE/kern_trustcache.o", "kern_trustcache.o"),
                 (build / "osfmk/RELEASE/machine_routines.o", "machine_routines.o"),
                 (build / "pexpert/RELEASE/pe_fiq.o", "umi26_irq.o")):
             if paths.count(original) != 1:

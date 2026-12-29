@@ -21,7 +21,12 @@ PHYS = 0x100000000  # Test window above the display and payload reservations
 EFI = PHYS + 0x2000000
 LOAD = PHYS + 0x3000000
 ARGS = PHYS + 0x4000000 - 0x4000
+# This UMI configuration has an unlocked DT. Keep the ADT above kernel
+# segments, separate from any future verified cache below segLOWEST.
 TREE = ARGS - 0x10000
+STORAGE = "_umi26_trust_workspace"
+STORAGE_FIELDS = {STORAGE, "_trust_cache_mut_rt", "_trust_cache_rt", "_trust_cache_rt_storage",
+                  "_trust_cache_rt_lock", "_segLOWEST", "_segTRUSTCACHE", "_segSizeTRUSTCACHE"}
 MAGIC = b"XNULIVE!"
 LEGACY_BYTES = 137 + 96 + 1
 TRUST_BYTES = LEGACY_BYTES + 32
@@ -36,12 +41,30 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def check_storage(cpu, symbols):
+    def read64(key):
+        return int.from_bytes(cpu.read(symbols[key], 8), "little")
+
+    start = symbols[STORAGE]
+    require(start % 64 == 0 and read64("_trust_cache_mut_rt") == start,
+            "wrong mutable runtime address or alignment")
+    require(read64("_trust_cache_rt") == symbols["_trust_cache_rt_storage"],
+            "wrong runtime address")
+    require(all(not start <= symbols[key] < start + 64 for key in STORAGE_FIELDS - {STORAGE}),
+            "trust storage overlaps another symbol")
+    require(cpu.read(start, 64) == bytes(64), "mutable runtime is not zero before initialization")
+    require(read64("_segLOWEST") >= BASE + LOAD - PHYS and
+            not read64("_segTRUSTCACHE") and not read64("_segSizeTRUSTCACHE"),
+            "unexpected kernel boundary or external trust cache")
+
+
 def prepare(data, symbols, size, code, virt=False):
     pc, entry = inspect(data, symbols)
     ram = bytearray(ARGS + 0x4000 - LOAD)
     offset = 32
     live = symbols["_umi26_live"]
     backed = False
+    writable = False
     for _ in range(struct.unpack_from("<I", data, 16)[0]):
         cmd, n = struct.unpack_from("<II", data, offset)
         if cmd == 25:
@@ -50,9 +73,12 @@ def prepare(data, symbols, size, code, virt=False):
             if span:
                 require(0 <= start <= TREE - LOAD - span, "segment outside simulated kernel window")
                 ram[start:start + length] = data[off:off + length]
+                if STORAGE in symbols and va <= symbols[STORAGE] <= va + span - 64:
+                    writable = name.rstrip(b"\0") == b"__DATA" and prot == 3
                 if va <= live and live + channel_bytes(symbols) <= va + length:
                     backed = name.rstrip(b"\0") == b"__DATA" and prot == 3
         offset += n
+    require(STORAGE not in symbols or writable, "mutable runtime outside writable data")
     location = live - BASE + PHYS - LOAD
     require(backed and live % 64 == 0 and ram.count(MAGIC) == 1
             and ram.find(MAGIC) == location, "missing, ambiguous or misplaced heartbeat")
@@ -189,7 +215,7 @@ def exercise(cpu, symbols, switch, size):
             "expected MMU off and 16K/39-bit regions")
     root = symbols["_bootstrap_pagetables"] - BASE + PHYS
     for i, addresses in enumerate(((switch, live - BASE + PHYS),
-                                   (target, stack - 8, live, BASE + ARGS - PHYS))):
+                                   (target, stack - 8, live, BASE + ARGS - PHYS, BASE + TREE - PHYS))):
         ttbr = cpu.reg(f"TTBR{i}_EL1") & 0xffffffffffff
         require(ttbr == root + i * 16384, "unexpected bootstrap root")
         for address in addresses:
@@ -204,6 +230,9 @@ def exercise(cpu, symbols, switch, size):
     cpu.run_to(symbols["_PE_init_platform"])
     require(cpu.reg(0) == 0 and cpu.read(cpu.reg(1), 1152) ==
             cpu.read(BASE + ARGS - PHYS, 1152), "boot argument copy mismatch")
+    dt, length_dt = struct.unpack("<QI", cpu.read(cpu.reg(1) + 96, 12))
+    require(dt == BASE + TREE - PHYS and 0 < length_dt <= ARGS - TREE and
+            cpu.read(dt + 44, 12) == b"device-tree\0", "wrong guest device tree")
     cpu.run_to(symbols["_ml_parse_cpu_topology"])
     require(cpu.reg("CNTFRQ_EL0") == 19200000, "wrong simulated timer frequency")
     cpu.run_to(symbols["_arm_vm_init"])
@@ -221,6 +250,8 @@ def exercise(cpu, symbols, switch, size):
     check_channel(cpu.read(live, length), live, 4)
     # The CPU-only profile must stop before GIC MMIO.
     cpu.run_to(symbols["_pe_init_fiq"])
+    if STORAGE in symbols:
+        check_storage(cpu, symbols)
 
 
 def exercise_irq(cpu, symbols):
@@ -246,6 +277,8 @@ def exercise_irq(cpu, symbols):
     check_channel(cpu.read(live, length), live, 5)
     if "_minicrypto_init" in symbols:
         slots = probe_umi_rng.exercise_provider(cpu, symbols)
+        if STORAGE in symbols:
+            check_storage(cpu, symbols)
         raw = cpu.read(live, length)
         check_channel(raw, live, 6)
         require(raw[217:233] == b"UMI: RNG ready \n", "missing RNG progress record")
@@ -271,8 +304,12 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
         needed.update(probe_umi_rng.SYMBOLS)
     if trust:
         needed.update({"_umi26_trust_sample", "_img4_interface_register", "_amfi_interface_register"})
+        needed.update(STORAGE_FIELDS)
     symbols = {}
-    for line in subprocess.check_output([nm, path], text=True).splitlines():
+    lines = subprocess.check_output([nm, path], text=True).splitlines()
+    if any(line.split()[-1:] == [STORAGE] for line in lines):
+        needed.update(STORAGE_FIELDS)
+    for line in lines:
         fields = line.split()
         if len(fields) == 3 and fields[2] == "_umi26_trust_sample":
             needed.add(fields[2])
@@ -325,7 +362,8 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
     if rng:
         result = ("virt only, 3 timer IRQs, provider self-tests and registration, kmem request, "
                   "heartbeat queued, stopped at trust cache entry (Image4 and AMFI absent)")
-    print(f"PASS {path.name} {size >> 20} MiB: EFI entry, 16K, kernel TTBR1, {result}")
+    storage = ", 64-byte mutable runtime checked" if STORAGE in symbols else ""
+    print(f"PASS {path.name} {size >> 20} MiB: EFI entry, 16K, kernel TTBR1{storage}, {result}")
 
 
 if __name__ == "__main__":

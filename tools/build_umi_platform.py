@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 if __package__:
@@ -11,6 +12,32 @@ if __package__:
 else:
     from build_xnu_probe import ROOT, compile_component
     from build_umi_buttons import PIN
+
+
+def trust_source(data):
+    """Only enlarge backing storage in the local non-monitor XNU translation unit."""
+    if hashlib.sha256(data).hexdigest() != "3d33000984455d22459401bfae80f0d61d4847e0c403a62a44d1b662cb544ae2":
+        raise ValueError("expected XNU 12377.121.6 kern_trustcache.c")
+    text = data.decode()
+    name = "trust_cache_mut_rt_storage"
+    decl = "TrustCacheMutableRuntime_t " + name + ";"
+    if text.count(name) != 2 or text.count(decl) != 1 or text.count("&" + name) != 1:
+        raise ValueError("unexpected mutable trust cache storage references")
+    return text.replace(decl, '#include "umi26_trust_storage.h"').replace(
+        "&" + name, "&umi26_trust_workspace.value")
+
+
+def check_trust_code(tmp, original, rebuilt):
+    """Reject changes to the original object's unrelocated instruction bytes."""
+    def instructions(obj, name):
+        subprocess.run(["llvm-objcopy", "--dump-section", "__TEXT,__text=" + name,
+                        obj, "unused.o"], cwd=tmp, check=True)
+        return (tmp / name).read_bytes()
+
+    baseline = instructions(original, "before.text")
+    if not baseline or instructions(rebuilt, "after.text") != baseline:
+        raise ValueError("trust cache instructions changed, review compiler configuration")
+    print(f"Trust cache: {len(baseline)} original instruction bytes preserved")
 
 
 def mib_source(data):
@@ -92,10 +119,21 @@ def build(tree, source, out, virt=False):
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
         compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_trustcache")
+        # Use the same typed-allocation declarations as the original Linux XNU build.
+        compat = (tree.parent / "deps/hostinc/xnu_clang_compat.h").read_bytes()
+        if hashlib.sha256(compat).hexdigest() != "6d517897a0f0ddf38cac0cc484969d35e8d5479778dc57ed2098141f2c141adb":
+            raise ValueError("review the original Linux XNU compiler compatibility header")
+        (inc / "xnu_clang_compat.h").write_bytes(compat)
+        shutil.copyfile(ROOT / "kernel/umi26_trust_storage.h", inc / "umi26_trust_storage.h")
+        (inc / "kern_trustcache.c").write_text(trust_source(
+            (tree / "bsd/kern/kern_trustcache.c").read_bytes()))
+        compile_component(tmp, inc / "kern_trustcache.c", tree, inc, "kern_trustcache")
+        check_trust_code(tmp, tree / "BUILD/obj/RELEASE_ARM64_UMI/bsd/RELEASE/kern_trustcache.o",
+                         tmp / "kern_trustcache.o")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
         out.mkdir()
-        for name in ("umi26_platform.o", "kern_mib.o", "umi26_live.o", "start.o",
+        for name in ("umi26_platform.o", "kern_mib.o", "kern_trustcache.o", "umi26_live.o", "start.o",
                      "umi26_irq.o", "machine_routines.o", "umi26_early.o", "umi26_trust.o"):
             shutil.copyfile(tmp / name, out / name)
 
