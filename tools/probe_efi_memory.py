@@ -19,14 +19,16 @@ def verify(output, expected, inside):
         raise ValueError(f"expected exactly one M7 result with status {expected}")
 
 
-def probe(umi, firmware, qemu, exchange=False):
+def probe(umi, firmware, qemu, exchange=False, heartbeat=False):
+    paired = exchange or heartbeat
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        source = "umi26_efi_exchange.c" if exchange else "umi26_efi_memory.c"
+        source = "umi26_efi_exchange.c" if paired else "umi26_efi_memory.c"
         subprocess.run(["clang", "--target=aarch64-unknown-windows", "-ffreestanding",
                         "-fshort-wchar", "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra",
+                        *(["-DUMI26_HEARTBEAT"] if heartbeat else []),
                         "-Werror", "-Wno-unused-function", "-I", ".", "-I", ROOT / "loader",
                         "-I", ROOT / "kernel", "-c", ROOT / "tests" / source, "-o", "mem.obj"],
                        cwd=tmp, check=True)
@@ -36,7 +38,7 @@ def probe(umi, firmware, qemu, exchange=False):
                             "/subsystem:efi_application", f"/base:{base:#x}", "/timestamp:0",
                             "/out:fat/EFI/BOOT/BOOTAA64.EFI", "mem.obj"], cwd=tmp, check=True)
             run = subprocess.run([qemu, "-nodefaults", "-machine", "virt,gic-version=3",
-                                  *(["-smp", "8,clusters=8,cores=1,threads=1"] if exchange else []),
+                                  *(["-smp", "8,clusters=8,cores=1,threads=1"] if paired else []),
                                   "-cpu", "cortex-a76", "-accel", "tcg", "-m", size,
                                   "-display", "none", "-nic", "none", "-monitor", "none",
                                   "-serial", "stdio", "-bios", firmware.resolve(),
@@ -44,14 +46,16 @@ def probe(umi, firmware, qemu, exchange=False):
                                   "-device", "virtio-blk-pci,drive=esp", "-no-reboot"],
                                  cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  check=True, timeout=45)
-            if exchange:
-                frames = re.findall(rb"UMI26-M8=([^\r\n]*)", run.stdout)
-                if frames != ([b"00-3"] if expected == 0 else [b"02-0"]):
-                    raise ValueError(f"unexpected M8 results: {frames}")
+            if paired:
+                name = "M9" if heartbeat else "M8"
+                frames = re.findall(b"UMI26-" + name.encode() + rb"=([^\r\n]*)", run.stdout)
+                success = b"00-5" if heartbeat else b"00-3"
+                if frames != ([success] if expected == 0 else [b"02-0"]):
+                    raise ValueError(f"unexpected {name} results: {frames}")
             else:
                 verify(run.stdout, expected, base == 0x140000000)
             print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, " +
-                  (f"M8 {frames[0].decode()}" if exchange else f"M7 status {expected}"), flush=True)
+                  (f"{name} {frames[0].decode()}" if paired else f"M7 status {expected}"), flush=True)
 
 
 if __name__ == "__main__":
@@ -59,6 +63,8 @@ if __name__ == "__main__":
     parser.add_argument("--umi", type=Path, required=True)
     parser.add_argument("--firmware", type=Path, required=True, help="local AArch64 QEMU_EFI.fd")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
-    parser.add_argument("--exchange", action="store_true", help="run M8 with CPU 0 and CPU 7")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--exchange", action="store_true", help="run M8 with CPU 0 and CPU 7")
+    profile.add_argument("--heartbeat", action="store_true", help="M9 independent ARM64 program")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.qemu, opts.exchange)
+    probe(opts.umi, opts.firmware, opts.qemu, opts.exchange, opts.heartbeat)

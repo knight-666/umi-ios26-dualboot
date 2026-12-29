@@ -14,8 +14,16 @@ enum umi26_memory_status {
 /* Require one unambiguous descriptor for the entire fixed window. Never
  * combine adjacent regions or fall back to memory below 4 GiB. */
 static enum umi26_memory_status
+#ifdef UMI26_HEARTBEAT
+umi26_region_owner(efi_boot_services *bs, uint32_t owner, uint64_t base, uint64_t length)
+{
+    if (base < UMI26_TRIAL_BASE || !length || length > UMI26_TRIAL_SIZE ||
+        base - UMI26_TRIAL_BASE > UMI26_TRIAL_SIZE - length) return M7_MAP;
+#else
 umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
 {
+    const uint64_t base = UMI26_TRIAL_BASE, length = UMI26_TRIAL_SIZE;
+#endif
     static _Alignas(8) uint8_t storage[65536];
     uint64_t size = sizeof(storage), key = 0, stride = 0;
     uint32_t version = 0;
@@ -24,7 +32,7 @@ umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
         stride < sizeof(efi_memory_descriptor) || (stride & 7) || size % stride)
         return M7_MAP;
     unsigned found = 0;
-    const uint64_t end = UMI26_TRIAL_BASE + UMI26_TRIAL_SIZE;
+    const uint64_t end = base + length;
     for (uint64_t off = 0; off < size; off += stride) {
         efi_memory_descriptor d;
         __builtin_memcpy(&d, storage + off, sizeof(d));
@@ -32,14 +40,25 @@ umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
         if ((lo & 4095) || !d.pages || d.pages > ((~(uint64_t)0 - lo) >> 12))
             return M7_MAP;
         uint64_t hi = lo + (d.pages << 12);
-        if (lo >= end || hi <= UMI26_TRIAL_BASE) continue;
+        if (lo >= end || hi <= base) continue;
         if (found || d.type != owner || (d.attribute & (1ULL << 63)) ||
-            lo > UMI26_TRIAL_BASE || hi < end)
+#ifdef UMI26_HEARTBEAT
+            (owner == 1 && (d.attribute & 0x4000ULL)) || /* EFI_MEMORY_XP */
+#endif
+            lo > base || hi < end)
             return M7_UNAVAILABLE;
         found = 1;
     }
     return found ? M7_OK : M7_UNAVAILABLE;
 }
+
+#ifdef UMI26_HEARTBEAT
+static enum umi26_memory_status
+umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
+{
+    return umi26_region_owner(bs, owner, UMI26_TRIAL_BASE, UMI26_TRIAL_SIZE);
+}
+#endif
 
 static enum umi26_memory_status
 umi26_memory_test(efi_boot_services *bs)

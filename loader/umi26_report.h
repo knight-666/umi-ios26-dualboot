@@ -10,7 +10,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_EXCHANGE
+#ifdef UMI26_HEARTBEAT
+    static const char reply[] = "OKAYM9-08-0";
+#elif defined(UMI26_EXCHANGE)
     static const char reply[] = "OKAYM8-08-0";
 #else
     static const char reply[] = "OKAYM7-8";
@@ -20,7 +22,13 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#ifdef UMI26_EXCHANGE
+#ifdef UMI26_HEARTBEAT
+    if (umi26_memory_result <= M9_COPY && m9_beats <= M9_BEATS) {
+        out[7] = '0' + umi26_memory_result / 10;
+        out[8] = '0' + umi26_memory_result % 10;
+        out[10] = '0' + m9_beats;
+    }
+#elif defined(UMI26_EXCHANGE)
     if (umi26_memory_result <= M8_READBACK && m8_rounds <= 3) {
         out[7] = '0' + umi26_memory_result / 10;
         out[8] = '0' + umi26_memory_result % 10;

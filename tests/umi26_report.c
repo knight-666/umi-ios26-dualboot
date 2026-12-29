@@ -11,6 +11,10 @@ enum { USB_EP_OUT = 1, USB_EP_IN = 129, UsbDeviceEventNoEvent = 0,
 #ifdef UMI26_MEMORY_TEST
 enum { M7_NOT_RUN = 8 };
 static unsigned umi26_memory_result;
+#ifdef UMI26_HEARTBEAT
+enum { M9_COPY = 18, M9_BEATS = 5 };
+static unsigned m9_beats;
+#endif
 #ifdef UMI26_EXCHANGE
 enum { M8_READBACK = 18 };
 static unsigned m8_rounds;
@@ -76,7 +80,22 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
-#ifdef UMI26_EXCHANGE
+#ifdef UMI26_HEARTBEAT
+    umi26_memory_result = 0;
+    m9_beats = 5;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(last_size == 11 && !memcmp(usb_tx_buf, "OKAYM9-00-5", 11));
+    printf("umi26-report: %.*s\n", 7, (const char *)usb_tx_buf + 4);
+    complete(USB_EP_IN, 11, 1);
+    umi26_memory_result = 16;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(last_size == 11 && !memcmp(usb_tx_buf, "OKAYM9-16-5", 11));
+    printf("umi26-report: %.*s\n", 7, (const char *)usb_tx_buf + 4);
+    complete(USB_EP_IN, 11, 1);
+    memcpy(usb_rx_buf, "getvar:all", 10);
+    complete(USB_EP_OUT, 10, 1);
+    assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
+#elif defined(UMI26_EXCHANGE)
     umi26_memory_result = 0;
     m8_rounds = 3;
     complete(USB_EP_OUT, sizeof(query) - 1, 1);
