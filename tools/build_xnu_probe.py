@@ -86,7 +86,7 @@ def compile_board(tmp, src, tree, common=False):
     compile_component(tmp, src, tree, board_dir, src.stem)
 
 
-def compile_component(tmp, src, tree, board_dir, template, *, virt=False):
+def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False):
     """Compile a board component using only the selected UMI object's macros."""
     obj = tree / "BUILD/obj"
     bsd = template in ("bsd_init", "kern_mib", "kern_trustcache")
@@ -120,6 +120,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False):
     warnings = ["-Wno-error=unknown-warning-option"] if bsd or subsystem == "osfmk" else []
     if virt:
         macros.append("-DUMI26_QEMU_VIRT=1")
+    if paired:
+        macros.append("-DUMI26_QEMU_PAIRED=1")
     if template == "kern_mib":
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")

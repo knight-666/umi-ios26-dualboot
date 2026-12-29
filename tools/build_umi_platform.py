@@ -99,7 +99,9 @@ def virtual_timer(data):
 #endif""" + text[end:]
 
 
-def build(tree, source, out, virt=False):
+def build(tree, source, out, virt=False, paired=False):
+    if virt and paired:
+        raise ValueError("choose one QEMU diagnostic")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
         inc = tmp / "include"
@@ -112,9 +114,11 @@ def build(tree, source, out, virt=False):
         (inc / "machine_routines.c").write_text(virtual_timer(
             (tree / "osfmk/arm64/machine_routines.c").read_bytes()))
         compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
-        compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines", virt=virt)
+        compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines",
+                          virt=virt, paired=paired)
         for name in ("umi26_early.c", "umi26_platform.c"):
-            compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board", virt=virt)
+            compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
+                              virt=virt, paired=paired)
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board")
@@ -142,6 +146,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("tree", "alioth", "output"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--virt-irq", action="store_true", help="QEMU virt only, never for UMI")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--virt-irq", action="store_true", help="QEMU virt only, never for UMI")
+    mode.add_argument("--paired", action="store_true", help="QEMU CPU 0 supervising CPU 7 only")
     args = parser.parse_args()
-    build(args.tree.resolve(), args.alioth.resolve(), args.output, args.virt_irq)
+    build(args.tree.resolve(), args.alioth.resolve(), args.output, args.virt_irq, args.paired)

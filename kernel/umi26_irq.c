@@ -91,9 +91,34 @@ umi26_handle_irq(void *target, void *ref, void *nub, int source)
     ++umi26_irq_count;
 }
 
+#ifdef UMI26_QEMU_PAIRED
+/* QEMU virt only. End this test before the first GIC access. CPU 0
+ * independently checks both the final heartbeat and PSCI power state. */
+volatile uint64_t umi26_paired_state;
+__attribute__((noinline, noreturn)) void
+umi26_paired_off(void)
+{
+    if ((__builtin_arm_rsr64("MPIDR_EL1") & 0xff00ffffffULL) != UMI26_AFFINITY ||
+        __builtin_arm_rsr64("CurrentEL") != 4 ||
+        __builtin_arm_rsr64("CNTFRQ_EL0") != 19200000 ||
+        umi26_irq_stage || umi26_irq_count)
+        __builtin_trap();
+    __asm__ volatile("msr daifset, #15" ::: "memory");
+    umi26_paired_state = UMI26_AFFINITY;
+    __asm__ volatile("dc cvac, %0\n\tdsb sy\n\tmov x0, #2\n\t"
+                     "movk x0, #0x8400, lsl #16\n\thvc #0"
+                     :: "r"(&umi26_paired_state) : "x0", "x1", "x2", "x3", "memory");
+    /* CPU_OFF must never return. */
+    __builtin_trap();
+}
+#endif
+
 void
 pe_init_fiq(void)
 {
+#ifdef UMI26_QEMU_PAIRED
+    umi26_paired_off();
+#endif
     uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");
     if (umi26_irq_stage || (mpidr & 0xff00ffffffULL) != UMI26_AFFINITY ||
         __builtin_arm_rsr64("CNTFRQ_EL0") != 19200000 ||

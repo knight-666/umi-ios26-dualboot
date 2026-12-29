@@ -44,7 +44,7 @@ umi26_check_early(const boot_args *a)
     const umi26_board_t *board = UMI26_BOARD_LOOKUP();
     if (!board || strcmp(board->name, "umi") || strcmp(board->soc, "sm8250"))
         return UMI26_BAD_BOARD;
-    if (!matches(chosen, "psci-method", "smc", 4)) return UMI26_BAD_PSCI;
+    if (!matches(chosen, "psci-method", UMI26_PSCI_METHOD, 4)) return UMI26_BAD_PSCI;
 
     uint64_t window = a->memSize + UMI26_LOG_BYTES;
     if (!matches(chosen, "dram-base", &a->physBase, sizeof(a->physBase)) ||
@@ -58,7 +58,7 @@ umi26_check_early(const boot_args *a)
         return UMI26_BAD_DISPLAY;
     int bootcpu = -1, cpus = -1;
     if (!PE_parse_boot_argn("bootcpu", &bootcpu, sizeof(bootcpu)) ||
-        bootcpu != (int)(UMI26_AFFINITY >> 8) ||
+        bootcpu != (int)UMI26_BOOT_CPU ||
         !PE_parse_boot_argn("cpus", &cpus, sizeof(cpus)) || cpus != 1)
         return UMI26_BAD_CPU;
 

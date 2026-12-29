@@ -1,5 +1,6 @@
 """Run the XNU bootstrap in a CPU-only guest or a separate virt GICv3 test build."""
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 import socket
 import struct
@@ -58,7 +59,7 @@ def check_storage(cpu, symbols):
             "unexpected kernel boundary or external trust cache")
 
 
-def prepare(data, symbols, size, code, virt=False):
+def prepare(data, symbols, size, code, virt=False, paired=False):
     pc, entry = inspect(data, symbols)
     ram = bytearray(ARGS + 0x4000 - LOAD)
     offset = 32
@@ -83,7 +84,7 @@ def prepare(data, symbols, size, code, virt=False):
     require(backed and live % 64 == 0 and ram.count(MAGIC) == 1
             and ram.find(MAGIC) == location, "missing, ambiguous or misplaced heartbeat")
     check_channel(ram[location:location + channel_bytes(symbols)], live, 0)
-    tree = guest_tree(PHYS, size, virt)
+    tree = guest_tree(PHYS, size, virt, paired)
     require(len(tree) <= ARGS - TREE, "tree exceeds reservation")
     ram[TREE - LOAD:TREE - LOAD + len(tree)] = tree
     struct.pack_into("<HHIQQQQ", ram, ARGS - LOAD, 2, 2, 0, BASE, PHYS, size, ARGS + 16384)
@@ -149,7 +150,7 @@ class Guest:
             reply.extend(c)
         raise ValueError("oversized QEMU reply")
 
-    def start(self):
+    def start(self, *, set_request=True):
         require(self.packet("?").startswith("T05"), "guest did not start halted")
         self.packet("qSupported:xmlRegisters=i386")
         require("aarch64" in self.packet("qXfer:features:read:target.xml:0,fff"), "wrong CPU")
@@ -161,7 +162,8 @@ class Guest:
             if part.startswith("l"):
                 break
         self.regs = {r.get("name"): int(r.get("regnum")) for r in ET.fromstring(xml).iter("reg")}
-        require(self.packet("P0=" + struct.pack("<Q", EFI + 0x30000).hex()) == "OK", "EFI x0")
+        if set_request:
+            require(self.packet("P0=" + struct.pack("<Q", EFI + 0x30000).hex()) == "OK", "EFI x0")
 
     def reg(self, name):
         if name == "SCTLR_EL1" and name not in self.regs:
@@ -311,6 +313,8 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
         needed.update(STORAGE_FIELDS)
     for line in lines:
         fields = line.split()
+        if fields[-1:] == ["_umi26_paired_off"]:
+            raise ValueError("paired kernel requires probe_paired.py")
         if len(fields) == 3 and fields[2] == "_umi26_trust_sample":
             needed.add(fields[2])
         if not virt and len(fields) == 3 and fields[2] == "_umi26_irq_selftest":
@@ -322,6 +326,16 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
             symbols[fields[2]] = int(fields[0], 16)
     require(symbols.keys() == needed, "missing startup symbol")
     ram, efi, switch = prepare(path.read_bytes(), symbols, size, code, virt)
+    with guest_session(qemu, ram, efi, size, virt) as guest:
+        exercise(guest, symbols, switch, size)
+        if virt:
+            exercise_irq(guest, symbols)
+    describe_run(path, size, symbols, virt, rng)
+
+
+@contextmanager
+def guest_session(qemu, ram, efi, size, virt, *, supervisor=None):
+    require(supervisor is None or virt, "paired test requires virt")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "kernel").write_bytes(ram)
@@ -335,7 +349,9 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
                 "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu", "-gdb", "chardev:cpu",
                 "-device", f"loader,file=kernel,addr={LOAD:#x},force-raw=on",
                 "-device", f"loader,file=entry,addr={EFI:#x},force-raw=on",
-                "-device", f"loader,addr={EFI + 0x1240:#x},cpu-num=0"]
+                "-device", f"loader,addr={supervisor or EFI + 0x1240:#x},cpu-num=0"]
+        if supervisor is not None:
+            args.extend(["-smp", "8,clusters=8,cores=1,threads=1"])
         with subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL) as proc:
             try:
                 with socket.socket(socket.AF_UNIX) as sock:
@@ -351,11 +367,12 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
                         raise TimeoutError("guest not ready")
                     guest = Guest(sock)
                     with guest.stream:
-                        exercise(guest, symbols, switch, size)
-                        if virt:
-                            exercise_irq(guest, symbols)
+                        yield guest
             finally:
                 proc.kill()
+
+
+def describe_run(path, size, symbols, virt, rng):
     result = ("virt only, GIC ready, 3 timer IRQs through rtclock_intr, kernel_bootstrap, "
               "stopped at crypto_random_kmem_ctx_size" if virt else
               "UMI layout, heartbeat 1 -> 4, stopped before GIC MMIO")

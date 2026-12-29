@@ -31,17 +31,20 @@ def node(name, values, *children):
     return bytes(buf) + b"".join(children)
 
 
-def guest_tree(base, size, virt=False):
+def guest_tree(base, size, virt=False, paired=False):
+    if virt and paired:
+        raise ValueError("incompatible QEMU modes")
     # GIC offsets relative to the I/O window. No phone identifiers.
-    dist, rd = (0x07f00000, 0x07fa0000) if virt else (0x17900000, 0x17960000)
+    dist, rd = (0x07f00000, 0x07fa0000) if virt or paired else (0x17900000, 0x17960000)
+    affinity = 7 if paired else (0 if virt else 0x700)
     cells = {"#address-cells": 2, "#size-cells": 2}
     chosen = node("chosen", {"dram-base": (base,), "dram-size": (size + 0x100000,),
                              "nvram-proxy-data": empty_bank(), "nvram-bank-size": 8192,
                              "nvram-bank-count": 1, "nvram-current-bank": 0,
-                             "random-seed": os.urandom(256), "psci-method": "smc",
+                             "random-seed": os.urandom(256), "psci-method": "hvc" if paired else "smc",
                              "darwin-board": "umi", "hakios-board": "umi"},
                   node("memory-map", {}))
-    cpu = node("cpu0", {"device_type": "cpu", "state": "running", "reg": 0 if virt else 0x700, "cpu-id": 0,
+    cpu = node("cpu0", {"device_type": "cpu", "state": "running", "reg": affinity, "cpu-id": 0,
                         "timebase-frequency": (19200000,), "fixed-frequency": (19200000,),
                         "clock-frequency": (1800000000,), "bus-frequency": (100000000,),
                         "memory-frequency": (100000000,), "peripheral-frequency": (24000000,)})
