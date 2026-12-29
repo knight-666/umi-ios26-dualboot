@@ -333,25 +333,31 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
     describe_run(path, size, symbols, virt, rng)
 
 
+def guest_args(qemu, size, virt, supervisor=None):
+    require(supervisor is None or virt, "paired test requires virt")
+    machine = "virt,gic-version=3" if virt else "none"
+    model = ("cortex-a76,cntfrq=19200000" if virt else
+             "cortex-a76,mp-affinity=1792,cntfrq=19200000,has_el3=off,has_el2=off")
+    args = [qemu, "-machine", machine, "-cpu", model,
+            "-accel", "tcg", "-m", f"{(size + PHYS) >> 20}M",
+            "-nodefaults", "-display", "none", "-nic", "none",
+            "-device", f"loader,file=kernel,addr={LOAD:#x},force-raw=on",
+            "-device", f"loader,file=entry,addr={EFI:#x},force-raw=on",
+            "-device", f"loader,addr={supervisor or EFI + 0x1240:#x},cpu-num=0"]
+    if supervisor is not None:
+        args.extend(["-smp", "8,clusters=8,cores=1,threads=1"])
+    return args
+
+
 @contextmanager
 def guest_session(qemu, ram, efi, size, virt, *, supervisor=None):
-    require(supervisor is None or virt, "paired test requires virt")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "kernel").write_bytes(ram)
         (directory / "entry").write_bytes(efi)
-        machine = "virt,gic-version=3" if virt else "none"
-        model = ("cortex-a76,cntfrq=19200000" if virt else
-                 "cortex-a76,mp-affinity=1792,cntfrq=19200000,has_el3=off,has_el2=off")
-        args = [qemu, "-S", "-machine", machine, "-cpu", model,
-                "-accel", "tcg", "-m", f"{(size + PHYS) >> 20}M",
-                "-nodefaults", "-display", "none", "-nic", "none",
-                "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu", "-gdb", "chardev:cpu",
-                "-device", f"loader,file=kernel,addr={LOAD:#x},force-raw=on",
-                "-device", f"loader,file=entry,addr={EFI:#x},force-raw=on",
-                "-device", f"loader,addr={supervisor or EFI + 0x1240:#x},cpu-num=0"]
-        if supervisor is not None:
-            args.extend(["-smp", "8,clusters=8,cores=1,threads=1"])
+        args = guest_args(qemu, size, virt, supervisor)
+        args.extend(["-S", "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu",
+                     "-gdb", "chardev:cpu"])
         with subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL) as proc:
             try:
                 with socket.socket(socket.AF_UNIX) as sock:

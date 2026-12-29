@@ -30,7 +30,8 @@ class PairedTest(unittest.TestCase):
                 pair.mmu.probe(None, None, None, 0, None)
 
     def test_outcomes_cannot_substitute_for_each_other(self):
-        cases = {None: (0, 4, 1, 1), "silent": (6, 0, 0, 1), "stalled": (6, 0, 1, 1)}
+        cases = {None: (0, 4, 1, 1), "silent": (6, 0, 0, 1), "stalled": (6, 0, 1, 1),
+                 "held": (6, 4, 1, 1)}
         for fault, result in cases.items():
             pair.check_result(*result, fault)
             for other, wrong in cases.items():

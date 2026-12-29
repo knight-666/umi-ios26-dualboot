@@ -1,6 +1,6 @@
 # 核心 0 监控核心 7 启动 XNU
 
-**电脑上的四种启动组合和两种故障各跑了三次，18 次结果均符合预期。** 这次让模拟的核心 0 负责判断启动有没有完成。小米 10 真机上仍只验证过[短程序与 USB 回传](umi-usb-report.md)，没有运行这份内核。
+**核心 0 已能在 QEMU 中一边监控核心 7，一边回答电脑的进度查询。** 测试使用虚拟串口。小米 10 真机上仍只验证过[短程序与 USB 回传](umi-usb-report.md)，没有运行这份内核。
 
 ## 从实机项目学到什么
 
@@ -19,8 +19,24 @@
 | 直接链接与合并链接，各用 2047 和 6335 MiB 可用内存 | 4 组均完成页表切换、内存和设备树检查。核心 7 关闭，中断阶段和计数均为零 |
 | 核心 7 上线后停在交接前 | 核心 0 看到上线，未收到到达信号，进度为 0，一秒超时 |
 | 核心 7 执行 EFI 交接后停在等待循环 | 核心 0 收到到达信号，进度仍为 0，一秒超时 |
+| XNU 完成第 4 阶段后停住 | 仅为模拟版设置等待标志。核心 0 收到到达信号，读到进度 4，未确认下线，一秒超时 |
 
-故障测试通过选择等待程序的入口来模拟卡住。超时后电脑终止模拟器，未验证手机强制复位或自动返回安卓。现有 UMI 地址版和单核虚拟中断版重新构建后，四份实验内核均与改动前逐字节一致。真机还需要验证固件内存预留、跨核心缓存可见性、内核退出后的 USB 回传和超时恢复。
+前两种故障通过选择等待程序的入口来模拟卡住。超时后电脑终止模拟器，未验证手机强制复位或自动返回安卓。真机还需要验证固件内存预留、跨核心缓存可见性、内核退出后的 USB 回传和超时恢复。
+
+## 不连接调试器时如何读结果
+
+[小米 10 启动器的实机修复记录](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/devices/xiaomi-mi-10/loader/loader.c#L2428-L2438)指出，监控核屏蔽中断会影响固件 USB 事件。模拟实验沿用了 [U6 的单步事件处理](../loader/umi26_report.h)，每次轮询最多处理一个字节。底层通过 [QEMU 的 PL011 串口](../kernel/umi26_qemu_uart.c)收发，未模拟手机固件或 USB 电气连接。虚拟核可以屏蔽中断轮询串口，真机不能据此关闭监控核中断。
+
+[电脑端](../tools/paired_console.py)只向本次启动的 QEMU 进程发出查询。测试先确认通用查询被拒绝，再发送 `getvar:umi26-progress`。[应答](../loader/umi26_progress.h)中 X7 后的四个数字依次表示状态、内核阶段、EFI 到达记录、是否曾观察到核心在线。状态 7 表示监控中，6 表示超时，0 表示确认下线。快速完成时监控核可能错过在线采样。只有状态 0、阶段 4 且收到到达记录才算正常完成。阶段 4 只表示已完成内存初始化。
+
+| 虚拟串口返回值示例 | 含义 |
+| --- | --- |
+| `OKAYX7-6-0-0-1` | 核心已上线，未收到 EFI 到达信号 |
+| `OKAYX7-6-0-1-1` | EFI 已应答，内核没有报告进度 |
+| `OKAYX7-6-4-1-1` | 完成第 4 阶段，等待下线超时 |
+| `OKAYX7-0-4-1-1` | 完成第 4 阶段并正常下线 |
+
+四组启动和三组故障分别用虚拟串口和调试器独立启动核对。串口还增加一次故意停发半条查询 1.4 秒的测试，确认不会阻塞监控核的一秒超时判断。两条路径合计每轮 15 次，连续三轮符合预期。重新编译的 U6 EFI 与已测试文件逐字节相同。X7 查询目前只存在于模拟器。
 
 ## 本地复查
 
@@ -41,7 +57,11 @@ python3 "$REPO/tools/link_umi_core.py" mm-final/input.list "$TOUCH" "$RUNTIME" "
 cd "$REPO"
 python3 tools/probe_paired.py "$D/report/standalone" --nm "$NM" \
     --loader out/umi26-xnu-probe/loader.efi
+python3 tools/probe_paired.py "$D/report/standalone" --nm "$NM" \
+    --loader out/umi26-xnu-probe/loader.efi --console --save
 python3 -m unittest discover -s tests
 ```
+
+第二条命令需要 ld.lld。参照 [UniXNU-umi 按内核版本解读记录的做法](https://github.com/reAAAq/UniXNU-umi/blob/3eb72578597d2ca16471b172d45eddc096a34a04/bringup/tools/decode_umi_xnu_trace.py)，测试通过后将本地内核摘要与本轮结果保存在 Git 忽略的 `local/qemu-x7-*.json`。旧版本没有等待标志，复查第三种故障需重新构建。
 
 此版仅供模拟，未测试手机中断、系统卷、Apple 账户或 App。没有添加或替代 Image4、AMFI 服务。仓库不包含加载器二进制、内核文件或实机日志。

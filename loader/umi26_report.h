@@ -5,6 +5,9 @@
 enum umi26_io { U6_IDLE, U6_RX, U6_TX };
 static enum umi26_io umi26_io_state;
 
+#ifdef UMI26_QEMU_PROGRESS
+#include "umi26_progress.h"
+#else
 static uint8_t umi26_report_digit(unsigned flags)
 {
     return flags < 4 ? (uint8_t)('0' + flags) : 'X';
@@ -30,6 +33,7 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
     if (status == C7_OK) out[13] = umi26_report_digit(umi26_feature7);
     return sizeof(reply) - 1;
 }
+#endif
 
 static void umi26_report_tick(void)
 {

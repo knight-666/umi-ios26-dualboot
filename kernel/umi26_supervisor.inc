@@ -1,8 +1,16 @@
 /* Standalone QEMU virt CPU 0. Not part of the EFI or kernel link.
- * No stack, MMU, peripheral access or firmware calls beyond QEMU PSCI.
- * x19 points to the host-supplied addresses. x20-x26 survive HVC. */
+ * No MMU. Only the optional reporting build uses a stack and PL011.
+ * x19 points to the host-supplied addresses. x20-x27 survive HVC. */
 .text
+primary:
     msr daifset, #15
+#ifdef UMI26_QEMU_PROGRESS
+    adr x9, primary
+    add sp, x9, #16, lsl #12
+#endif
+    mov x25, #0
+    mov x26, #0
+    mov x27, #0
     adr x19, config
     mrs x1, CurrentEL
     cmp x1, #4
@@ -20,9 +28,6 @@
     ldp x2, x3, [x19]
     ldp x22, x23, [x19, #16]
     ldr x24, [x19, #32]
-    mov x25, #0
-    mov x26, #0
-    mov x27, #0
     dsb sy
     mrs x21, CNTVCT_EL0
     mov x0, #3
@@ -54,6 +59,10 @@ pending:
     cmp w0, #1
     b.eq check_off
 wait_more:
+#ifdef UMI26_QEMU_PROGRESS
+    mov x0, #7
+    bl tick
+#endif
     isb
     mrs x3, CNTVCT_EL0
     sub x3, x3, x21
@@ -104,7 +113,12 @@ bad_record:
     b done
 .org 0x200
 done:
+#ifdef UMI26_QEMU_PROGRESS
+    mov x28, x0
+    b reply
+#else
     b done
+#endif
 .org 0x210
 silent_cpu:
     wfe
@@ -112,3 +126,14 @@ silent_cpu:
 .org 0x240
 config:
     .space 48
+#ifdef UMI26_QEMU_PROGRESS
+reply:
+    mov x0, x28
+    bl tick
+    b reply
+tick:
+    mov x1, x25
+    mov x2, x26
+    mov x3, x27
+    b umi26_qemu_tick
+#endif

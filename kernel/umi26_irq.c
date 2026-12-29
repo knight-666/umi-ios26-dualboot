@@ -95,6 +95,8 @@ umi26_handle_irq(void *target, void *ref, void *nub, int source)
 /* QEMU virt only. End this test before the first GIC access. CPU 0
  * independently checks both the final heartbeat and PSCI power state. */
 volatile uint64_t umi26_paired_state;
+/* QEMU fault injection only. Stall after stage 4 but before CPU_OFF. */
+volatile uint64_t umi26_paired_hold;
 __attribute__((noinline, noreturn)) void
 umi26_paired_off(void)
 {
@@ -104,6 +106,8 @@ umi26_paired_off(void)
         umi26_irq_stage || umi26_irq_count)
         __builtin_trap();
     __asm__ volatile("msr daifset, #15" ::: "memory");
+    if (umi26_paired_hold)
+        for (;;) __asm__ volatile("wfe");
     umi26_paired_state = UMI26_AFFINITY;
     __asm__ volatile("dc cvac, %0\n\tdsb sy\n\tmov x0, #2\n\t"
                      "movk x0, #0x8400, lsl #16\n\thvc #0"
