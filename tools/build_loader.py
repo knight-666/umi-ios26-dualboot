@@ -41,7 +41,7 @@ def stage(umi, darwin, tmp, xnu_probe=False):
     for name in ("umi26.h", "umi26_draw.h", "umi26_labels.h", "umi26_labels5.h",
                  "umi26_observe.h", "umi26_core7.h", "umi26_labels6.h", "umi26_report.h",
                  "umi26_memory.h", "umi26_exchange.h", "umi26_cache.h", "umi26_heartbeat.h",
-                 "umi26_m9_code.h"):
+                 "umi26_m9_code.h", "umi26_m10_code.h", "umi26_m10_tables.h"):
         (tmp / name).write_bytes((ROOT / "loader" / name).read_bytes())
     (tmp / "umi26_layout.h").write_bytes((ROOT / "kernel/umi26_layout.h").read_bytes())
     (tmp / "umi26_seed.h").write_bytes((ROOT / "loader/umi26_seed.h").read_bytes())
@@ -91,18 +91,18 @@ def isolate(tmp):
         (tmp / (name + ".inc")).write_text(source, encoding="utf-8")
 
 
-def report_source(source, memory=False, exchange=False, heartbeat=False):
+def report_source(source, memory=False, exchange=False, heartbeat=False, mmu=False):
     """Adapt only the pinned local loader. Exclude its full fastboot command loop."""
     serial = "static const uint8_t usb_str_serial[18] = "
     if source.count(serial) != 1:
         raise ValueError("unexpected USB serial descriptor")
     line = next(s for s in source.splitlines() if s.startswith(serial))
-    identity = "UMI26M09" if heartbeat else "UMI26M08" if exchange else "UMI26M07" if memory else "UMI26U06"
+    identity = "UMI26M10" if mmu else "UMI26M09" if heartbeat else "UMI26M08" if exchange else "UMI26M07" if memory else "UMI26U06"
     descriptor = "{18, 3, " + ", ".join(str(ord(c)) + ", 0" for c in identity) + "};"
     trial = "umi26_memory_result = umi26_memory_test(BS);\n\t\t" if memory else ""
     if exchange:
         trial = "umi26_exchange_once(BS);\n\t\t"
-    if heartbeat:
+    if heartbeat or mmu:
         trial = "umi26_heartbeat_once(BS);\n\t\t"
     changes = (
         (line, serial + descriptor),
@@ -133,7 +133,7 @@ def report_source(source, memory=False, exchange=False, heartbeat=False):
 
 
 def verify_efi(data, core7=False, features=False, report=False, memory=False, exchange=False,
-               heartbeat=False):
+               heartbeat=False, mmu=False):
     if len(data) < 64 or data[:2] != b"MZ":
         raise ValueError("missing DOS header")
     pe = struct.unpack_from("<I", data, 60)[0]
@@ -145,6 +145,7 @@ def verify_efi(data, core7=False, features=False, report=False, memory=False, ex
     if (machine, magic, subsystem) != (0xAA64, 0x20B, 10):
         raise ValueError("expected PE32+ ARM64 EFI application")
     for word in (b"darwin-board\0", b"hakios-board\0", b"umi26-abi\0", b"UMI26: RAM menu",
+                 b"UMI26 1024 RAM MENU ZH-M10" if mmu else
                  b"UMI26 1024 RAM MENU ZH-M9" if heartbeat else
                  b"UMI26 1024 RAM MENU ZH-M8" if exchange else
                  b"UMI26 1024 RAM MENU ZH-M7" if memory else
@@ -164,7 +165,13 @@ def verify_efi(data, core7=False, features=False, report=False, memory=False, ex
     if heartbeat and ("UMI26M09".encode("utf-16le") not in data or b"OKAYM9-" not in data or
                       any(tag in data for tag in (b"OKAYU6-", b"OKAYM7-", b"OKAYM8-"))):
         raise ValueError("missing or ambiguous M9 diagnostic")
-    if (report or memory or exchange or heartbeat) and any(
+    if mmu and ("UMI26M10".encode("utf-16le") not in data or b"OKAYM10-" not in data or
+                any(tag in data for tag in (b"OKAYU6-", b"OKAYM7-", b"OKAYM8-", b"OKAYM9-",
+                                            "UMI26M09".encode("utf-16le")))):
+        raise ValueError("missing or ambiguous M10 diagnostic")
+    if not mmu and b"OKAYM10-" in data:
+        raise ValueError("unexpected M10 diagnostic")
+    if (report or memory or exchange or heartbeat or mmu) and any(
             word in data for word in (b"download:", b"oem run", b"oem survey")):
         raise ValueError("unexpected command dispatcher in read-only diagnostic")
 
@@ -215,14 +222,14 @@ def check(tmp, menu=None, xnu_boot=None):
 
 
 def build(tmp, headers, core7=False, xnu_probe=False, features=False, report=False,
-          memory=False, exchange=False, heartbeat=False):
-    trials = sum((memory, exchange, heartbeat))
+          memory=False, exchange=False, heartbeat=False, mmu=False):
+    trials = sum((memory, exchange, heartbeat, mmu))
     if trials and (core7 or xnu_probe or features or report or trials > 1):
-        raise ValueError("M7, M8 and M9 require separate builds")
+        raise ValueError("M7 through M10 require separate builds")
     if report or trials:
         features = report
         loader = tmp / "loader.c"
-        loader.write_text(report_source(loader.read_text(), memory, exchange, heartbeat))
+        loader.write_text(report_source(loader.read_text(), memory, exchange, heartbeat, mmu))
     for name in ("identity.h", "owner_key.h", "darwin_identity.h"):
         if not (headers / name).is_file():
             raise ValueError(f"missing local UMI prerequisite: {name}")
@@ -233,7 +240,8 @@ def build(tmp, headers, core7=False, xnu_probe=False, features=False, report=Fal
                     *(["-DUMI26_FEATURES"] if features else []),
                     *(["-DUMI26_USB_REPORT"] if report or trials else []),
                     *(["-DUMI26_MEMORY_TEST"] if trials else []),
-                    *(["-DUMI26_HEARTBEAT"] if heartbeat else []),
+                    *(["-DUMI26_HEARTBEAT"] if heartbeat or mmu else []),
+                    *(["-DUMI26_MMU_TEST"] if mmu else []),
                     *(["-DUMI26_EXCHANGE"] if exchange else []),
                     "-I", str(headers.resolve()),
                     "-c", "loader.c", "-o", "umi26.obj"], cwd=tmp, check=True)
@@ -241,10 +249,11 @@ def build(tmp, headers, core7=False, xnu_probe=False, features=False, report=Fal
                     "/nodefaultlib", "/base:0xA1000000", "/timestamp:0",
                     "/out:umi26.efi", "umi26.obj"], cwd=tmp, check=True)
     data = (tmp / "umi26.efi").read_bytes()
-    verify_efi(data, core7, features, report, memory, exchange, heartbeat)
+    verify_efi(data, core7, features, report, memory, exchange, heartbeat, mmu)
     if xnu_probe and b"EFI RNG supplied 256 bytes" not in data:
         raise ValueError("missing XNU entropy adapter")
     out = ROOT / "out" / ("umi26-xnu-probe" if xnu_probe else
+                          "umi26-ram-m10" if mmu else
                           "umi26-ram-m9" if heartbeat else "umi26-ram-m8" if exchange else
                           "umi26-ram-m7" if memory else
                           "umi26-ram-u6" if report else
@@ -268,12 +277,13 @@ def main():
     profile.add_argument("--usb-report", action="store_true", help="U6 read-only USB feature report")
     profile.add_argument("--memory-test", action="store_true", help="M7 UEFI RAM claim and release only")
     profile.add_argument("--exchange", action="store_true", help="M8 three supervised RAM exchanges")
+    profile.add_argument("--mmu-test", action="store_true", help="M10 CPU 7 with 16 KiB translation")
     profile.add_argument("--heartbeat", action="store_true", help="M9 fixed RAM program and five beats")
     parser.add_argument("--xnu-probe", action="store_true", help="separate offline 256-byte RNG build")
     parser.add_argument("--check-menu", type=Path, help="test a locally packed menu.payload in C")
     parser.add_argument("--xnu-boot", type=Path, help="also compare against Apple's ARM64 boot.h")
     args = parser.parse_args()
-    if (args.features or args.usb_report or args.memory_test or args.exchange or args.heartbeat) and args.xnu_probe:
+    if (args.features or args.usb_report or args.memory_test or args.exchange or args.heartbeat or args.mmu_test) and args.xnu_probe:
         parser.error("use --core7 for the separate offline XNU probe")
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-") as work:
@@ -282,7 +292,7 @@ def main():
             check(tmp, args.check_menu, args.xnu_boot)
             if args.headers:
                 build(tmp, args.headers, args.core7, args.xnu_probe, args.features, args.usb_report,
-                      args.memory_test, args.exchange, args.heartbeat)
+                      args.memory_test, args.exchange, args.heartbeat, args.mmu_test)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

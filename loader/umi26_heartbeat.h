@@ -6,7 +6,15 @@
 #define M9_CODE 0x103000000ULL
 #define M9_DATA 0x140000000ULL
 #define M9_SIZE UMI26_PAGE_BYTES
-#define M9_PAGES (M9_SIZE >> 12)
+#ifdef UMI26_MMU_TEST
+#define M9_DATA_BYTES (4 * M9_SIZE)
+#define M9_REGION_BYTES(i) ((i) ? M9_DATA_BYTES : M9_SIZE)
+#define M9_PROGRAM_LIMIT 4096
+#else
+#define M9_DATA_BYTES M9_SIZE
+#define M9_REGION_BYTES(i) M9_SIZE
+#define M9_PROGRAM_LIMIT 1024
+#endif
 #define M9_BEATS 5
 enum { M9_LOADER_CODE = 1, M9_ENV = 10, M9_BUSY, M9_MAPPING, M9_REFUSED,
        M9_TIMEOUT, M9_INVALID, M9_OFF, M9_QUERY, M9_COPY };
@@ -40,10 +48,15 @@ static int m9_platform(void)
     if (PLAT != &platform_umi || PLAT->psci_hvc || PLAT->core_shift != 8 ||
         PLAT->cores != 8 || READ_SYSREG(CNTFRQ_EL0) != 19200000) return 0;
 #endif
+#ifdef UMI26_MMU_TEST
+    uint64_t mmfr = READ_SYSREG(ID_AA64MMFR0_EL1);
+    unsigned granule = (mmfr >> 20) & 15;
+    if ((granule != 1 && granule != 2) || !(mmfr & 15)) return 0;
+#endif
     uint64_t start = (uintptr_t)m9_entry, end = (uintptr_t)m9_stub_end;
     if ((READ_SYSREG(MPIDR_EL1) & 0xff00ffffffULL) || READ_SYSREG(CurrentEL) != 4 ||
         READ_SYSREG(CNTFRQ_EL0) < 1000 || m8_line() < 16 || m8_line() > 128 ||
-        !m9_length() || m9_length() > 1024 || (m9_length() & 3) ||
+        !m9_length() || m9_length() > M9_PROGRAM_LIMIT || (m9_length() & 3) ||
         (start & 2047) || end - start != 4096 ||
         !m8_identity(start, 0) || !m8_identity(end - 1, 0)) return 0;
     m8_sync(start, end - start, 0);
@@ -63,6 +76,10 @@ static void m9_pause(efi_boot_services *bs)
 }
 #endif
 
+#ifdef UMI26_MMU_TEST
+#include "umi26_m10_tables.h"
+#endif
+
 static void m9_clean(void)
 {
     volatile uint8_t *code = m9_code(), *box = (volatile uint8_t *)m9_data();
@@ -74,11 +91,20 @@ static void m9_clean(void)
 
 static unsigned m9_execute(efi_boot_services *bs, int *release)
 {
+#ifdef UMI26_MMU_TEST
+    for (unsigned off = 0; off < M9_DATA_BYTES; off += 4096)
+        if (!m8_identity(M9_DATA + off, 1)) return M9_MAPPING;
+    if (!m8_identity(M9_CODE, 1)) return M9_MAPPING;
+#else
     if (!m8_identity(M9_CODE, 1) || !m8_identity(M9_DATA, 1)) return M9_MAPPING;
+#endif
     volatile struct m9_box *box = m9_data();
     volatile uint8_t *code = m9_code();
     m9_clean();
     unsigned status = M9_COPY;
+#ifdef UMI26_MMU_TEST
+    if (!m10_write_tables(1)) goto cleanup;
+#endif
     for (unsigned i = 0; i < m9_length(); ++i) code[i] = m9_program[i];
     m8_sync((uintptr_t)code, m9_length(), 0);
     for (unsigned i = 0; i < m9_length(); ++i)
@@ -94,12 +120,22 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     for (unsigned n = 0; n < 3000 && READ_SYSREG(CNTVCT_EL0) - start < 3 * hz; ++n) {
         m9_pause(bs);
         m8_sync((uintptr_t)box + 128, 128, 1);
+#ifdef UMI26_MMU_TEST
+        if (box->spare[7]) return M9_INVALID;
+#endif
         uint64_t beat = box->beat;
         if (beat != m9_beats) {
             if (beat != m9_beats + 1 || beat > M9_BEATS) return M9_INVALID;
             m8_sync((uintptr_t)box + 128, 128, 1);
             uint64_t stamp = box->ticks;
-            if (box->beat != beat || box->pc != M9_CODE || box->echo != token ||
+#ifdef UMI26_MMU_TEST
+            if (!m10_translated(box)) return M9_INVALID;
+#endif
+            if (box->beat != beat ||
+#ifndef UMI26_MMU_TEST
+                box->pc != M9_CODE ||
+#endif
+                box->echo != token ||
                 (box->affinity & 0xff00ffffffULL) != M9_TARGET || box->el != 4 ||
                 box->done || stamp < last || stamp - last < hz / 10 ||
                 stamp > READ_SYSREG(CNTVCT_EL0)) return M9_INVALID;
@@ -111,6 +147,10 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
         }
         if (!box->done) continue;
         if (m9_beats != M9_BEATS || box->done != token) return M9_INVALID;
+#ifdef UMI26_MMU_TEST
+        m8_sync((uintptr_t)box + 128, 128, 1);
+        if (!m10_returned(box) || box->spare[7]) return M9_INVALID;
+#endif
         int state = m9_state();
         if (state == 1) {
             m9_pause(bs);
@@ -123,11 +163,14 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     }
     return m9_beats == M9_BEATS ? M9_OFF : M9_TIMEOUT;
 cleanup:
+#ifdef UMI26_MMU_TEST
+    if (!m10_write_tables(0)) return M9_COPY;
+#endif
     m9_clean();
     return status;
 }
 
-/* Claim only the two 16 KiB pages we use. Keep the rest of the original
+/* Claim only the two regions we use. Keep the rest of the original
  * 2 GiB window available to UEFI. Never retry at another address. */
 static unsigned m9_test(efi_boot_services *bs)
 {
@@ -142,7 +185,7 @@ static unsigned m9_test(efi_boot_services *bs)
     unsigned count = 0;
     for (; count < 2; ++count) {
         uint64_t p = bases[count];
-        if (bs->allocate_pages(AllocateAddress, types[count], M9_PAGES, &p)) {
+        if (bs->allocate_pages(AllocateAddress, types[count], M9_REGION_BYTES(count) >> 12, &p)) {
             status = M7_ALLOC;
             break;
         }
@@ -150,7 +193,7 @@ static unsigned m9_test(efi_boot_services *bs)
     }
     if (count == 2) {
         if (umi26_region_owner(bs, M9_LOADER_CODE, M9_CODE, M9_SIZE) ||
-            umi26_region_owner(bs, EfiLoaderData, M9_DATA, M9_SIZE)) status = M7_OWNER;
+            umi26_region_owner(bs, EfiLoaderData, M9_DATA, M9_DATA_BYTES)) status = M7_OWNER;
         else {
             int release = 1;
             status = m9_execute(bs, &release);
@@ -159,8 +202,8 @@ static unsigned m9_test(efi_boot_services *bs)
     }
     while (count) {
         uint64_t p = bases[--count];
-        if (bs->free_pages(p, M9_PAGES)) status = M7_FREE;
-        else if (umi26_region_owner(bs, EfiConventionalMemory, p, M9_SIZE) && status != M7_FREE)
+        if (bs->free_pages(p, M9_REGION_BYTES(count) >> 12)) status = M7_FREE;
+        else if (umi26_region_owner(bs, EfiConventionalMemory, p, M9_REGION_BYTES(count)) && status != M7_FREE)
             status = M7_RESTORE;
     }
     return status;

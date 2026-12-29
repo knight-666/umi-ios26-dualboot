@@ -8,6 +8,9 @@
 #else
 #define M9_CALL "smc #0\n"
 #endif
+#ifdef UMI26_MMU_TEST
+#include "umi26_m10_code.h"
+#endif
 extern void m9_entry(void), m9_stub_end(void);
 extern const uint8_t m9_program[], m9_program_end[];
 __asm__(".text\n"
@@ -49,7 +52,11 @@ __asm__(".text\n"
 
         ".balign 128\n"
         ".globl m9_program\nm9_program:\n"
+#ifdef UMI26_MMU_TEST
+        M10_ENTER
+#else
         "4: adr x13, 4b\n"
+#endif
         "mov x9, #0x100000000\n"
         "movk x9, #0x4000, lsl #16\n"
         "ldr x10, [x9]\n"
@@ -68,17 +75,27 @@ __asm__(".text\n"
         "sub x11, x17, x15\ncmp x11, x12\nb.hs 7f\n"
         "subs x16, x16, #1\nb.ne 6b\nb 9f\n"
         "7: add x14, x14, #1\n"
+#ifdef UMI26_MMU_TEST
+        M10_SAMPLE
+#endif
         "str x17, [x9, #168]\n"
         "dsb sy\nstr x14, [x9, #128]\ndsb sy\nsev\n"
         "mov x16, #0x1000000\n"
         "8: ldr x11, [x9, #8]\ncmp x11, x14\nb.eq 10f\n"
         "subs x16, x16, #1\nb.ne 8b\nb 9f\n"
         "10: dmb sy\ncmp x14, #5\nb.lo 5b\n"
+#ifdef UMI26_MMU_TEST
+        M10_LEAVE
+#else
         "str x0, [x9, #176]\ndsb sy\nsev\n"
         "9: mov x0, #2\nmovk x0, #0x8400, lsl #16\n"
+#endif
         "mov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
         M9_CALL
         "11: wfe\nb 11b\n"
+#ifdef UMI26_MMU_TEST
+        M10_VECTORS
+#endif
         ".globl m9_program_end\nm9_program_end:\n");
 #undef M9_CALL
 #endif

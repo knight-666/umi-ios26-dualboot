@@ -83,15 +83,21 @@ int main(void)
 #ifdef UMI26_HEARTBEAT
     umi26_memory_result = 0;
     m9_beats = 5;
+#ifdef UMI26_MMU_TEST
+#define BEAT_HEADER "OKAYM10-"
+#else
+#define BEAT_HEADER "OKAYM9-"
+#endif
+    const unsigned len = sizeof(BEAT_HEADER "00-5") - 1;
     complete(USB_EP_OUT, sizeof(query) - 1, 1);
-    assert(last_size == 11 && !memcmp(usb_tx_buf, "OKAYM9-00-5", 11));
-    printf("umi26-report: %.*s\n", 7, (const char *)usb_tx_buf + 4);
-    complete(USB_EP_IN, 11, 1);
+    assert(last_size == len && !memcmp(usb_tx_buf, BEAT_HEADER "00-5", len));
+    printf("umi26-report: %.*s\n", (int)len - 4, (const char *)usb_tx_buf + 4);
+    complete(USB_EP_IN, len, 1);
     umi26_memory_result = 16;
     complete(USB_EP_OUT, sizeof(query) - 1, 1);
-    assert(last_size == 11 && !memcmp(usb_tx_buf, "OKAYM9-16-5", 11));
-    printf("umi26-report: %.*s\n", 7, (const char *)usb_tx_buf + 4);
-    complete(USB_EP_IN, 11, 1);
+    assert(last_size == len && !memcmp(usb_tx_buf, BEAT_HEADER "16-5", len));
+    printf("umi26-report: %.*s\n", (int)len - 4, (const char *)usb_tx_buf + 4);
+    complete(USB_EP_IN, len, 1);
     memcpy(usb_rx_buf, "getvar:all", 10);
     complete(USB_EP_OUT, 10, 1);
     assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
