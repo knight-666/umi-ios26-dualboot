@@ -12,6 +12,9 @@ typedef struct {
     uint64_t (*get_memory_map)(uint64_t *, void *, uint64_t *, uint64_t *, uint32_t *);
     uint64_t (*allocate_pages)(int, int, uint64_t, uint64_t *);
     uint64_t (*free_pages)(uint64_t, uint64_t);
+#ifdef UMI26_M8_MODEL
+    uint64_t (*stall)(uint64_t);
+#endif
 } efi_boot_services;
 #include "../loader/umi26_memory.h"
 
@@ -59,6 +62,7 @@ static uint64_t release(uint64_t address, uint64_t pages)
     assert(address == 0x100000000ULL && pages == 524288);
     return scenario == FREE_ERROR;
 }
+#ifndef UMI26_M8_MODEL
 int main(void)
 {
     const unsigned expected[] = {M7_OK, M7_MAP, M7_MAP, M7_MAP, M7_MAP, M7_MAP, M7_MAP,
@@ -75,3 +79,4 @@ int main(void)
     }
     puts("PASS: M7 reservation, cleanup and firmware failures");
 }
+#endif

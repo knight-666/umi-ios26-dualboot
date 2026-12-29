@@ -1,4 +1,4 @@
-"""Read a U6 or M7 report and optionally observe Android recovery. Never initiate a boot."""
+"""Read a U6, M7 or M8 report and optionally observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ import time
 REPORT = re.compile(r"(?:\(bootloader\)\s*)?umi26-report:\s*U6-([1-8]\d\d)-([0-3X])-([0-3X])")
 COMMAND = ("-s", "UMI26U06", "getvar", "umi26-report")
 MEMORY = ("-s", "UMI26M07", "getvar", "umi26-report")
+EXCHANGE = ("-s", "UMI26M08", "getvar", "umi26-report")
 MEMORY_STATUS = ("reserved, verified and released", "unusable firmware memory map",
                  "target range unavailable", "allocation failed", "unexpected allocation address",
                  "ownership not confirmed", "release failed", "restoration not confirmed", "not run")
@@ -46,12 +47,34 @@ def parse_memory(text):
             "scope": "UEFI reservation only. No XNU execution or RAM pattern test."}
 
 
-def collect(fastboot, timeout, memory=False):
+def parse_exchange(text):
+    lines = [line.strip() for line in text.splitlines() if "umi26-report:" in line]
+    pattern = r"(?:\(bootloader\)\s*)?umi26-report:\s*M8-(0[0-8]|1[0-8])-([0-3])"
+    match = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError("missing, ambiguous or invalid M8 response")
+    status, rounds = map(int, match.groups())
+    if ((status in (0, 16) and rounds != 3) or
+            (status in (1, 2, 3, 4, 5, 8, 10, 11, 12, 13) and rounds) or
+            (status in (6, 7, 17) and rounds not in (0, 3)) or
+            (status in (14, 15, 18) and rounds == 3)):
+        raise ValueError("inconsistent M8 status and round count")
+    reasons = ("wrong platform", "core busy", "non-identity mapping", "CPU_ON rejected",
+               "reply timeout", "invalid response", "shutdown timeout", "affinity query failed",
+               "input readback failed")
+    return {"diagnostic": "M8", "status": status, "rounds": rounds, "exchange_ok": status == 0,
+            "result": MEMORY_STATUS[status] if status < 9 else reasons[status - 10],
+            "scope": "Three samples in a 2048 MiB window. No XNU execution."}
+
+
+def collect(fastboot, timeout, memory=False, exchange=False):
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be 1 to 300 seconds")
     end = time.monotonic() + timeout
-    command = MEMORY if memory else COMMAND
-    decoder = parse_memory if memory else parse_report
+    if memory and exchange:
+        raise ValueError("select one menu")
+    command = EXCHANGE if exchange else MEMORY if memory else COMMAND
+    decoder = parse_exchange if exchange else parse_memory if memory else parse_report
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -99,14 +122,14 @@ def observe_return(adb, before, timeout=210):
     return False
 
 
-def watch(adb, fastboot, timeout, memory=False):
+def watch(adb, fastboot, timeout, memory=False, exchange=False):
     before = android_session(adb)
     if before is None:
         raise ValueError("start observation with one authorized, fully booted USB umi")
-    profile = "M7" if memory else "U6"
+    profile = "M8" if exchange else "M7" if memory else "U6"
     print(f"Ready for {profile}. Receiver will not initiate a reboot.", flush=True)
     try:
-        result = collect(fastboot, timeout, memory)
+        result = collect(fastboot, timeout, memory, exchange)
     except (TimeoutError, ValueError):
         result = {"diagnostic": profile, "status": None}
     print("Waiting for Android. Report status:", result["status"], flush=True)
@@ -119,16 +142,18 @@ def main():
     parser.add_argument("--fastboot", default="fastboot", help="trusted platform-tools fastboot")
     parser.add_argument("--timeout", type=int, default=150)
     parser.add_argument("--watch-android", metavar="ADB", help="observe the same umi before and after the menu")
-    parser.add_argument("--memory-test", action="store_true", help="only query the M7 reservation menu")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--memory-test", action="store_true", help="only query the M7 reservation menu")
+    mode.add_argument("--exchange", action="store_true", help="only query the M8 exchange menu")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
     try:
         if not 1 <= args.timeout <= 300:
             parser.error("timeout must be 1 to 300 seconds")
         if args.watch_android:
-            result = watch(args.watch_android, args.fastboot, args.timeout, args.memory_test)
+            result = watch(args.watch_android, args.fastboot, args.timeout, args.memory_test, args.exchange)
         else:
-            result = collect(args.fastboot, args.timeout, args.memory_test)
+            result = collect(args.fastboot, args.timeout, args.memory_test, args.exchange)
         rendered = json.dumps(result, indent=2)
         print(rendered)
         if args.save:
@@ -137,7 +162,7 @@ def main():
             with (folder / f"{result['diagnostic'].lower()}-{time.time_ns()}.json").open("x", encoding="utf-8") as stream:
                 stream.write(rendered + "\n")
         if (result["status"] is None or result.get("android_return_confirmed") is False or
-                result.get("reservation_ok") is False):
+                result.get("reservation_ok") is False or result.get("exchange_ok") is False):
             raise SystemExit(3)
     except (ValueError, OSError) as error:
         parser.error(str(error))

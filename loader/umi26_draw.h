@@ -3,7 +3,10 @@
 #ifndef UMI26_DRAW_H
 #define UMI26_DRAW_H
 #include "umi26_observe.h"
-#ifdef UMI26_MEMORY_TEST
+#ifdef UMI26_EXCHANGE
+#include "umi26_exchange.h"
+#define UMI26_MENU_ID "ZH-M8"
+#elif defined(UMI26_MEMORY_TEST)
 #include "umi26_memory.h"
 static unsigned umi26_memory_result = M7_NOT_RUN;
 #define UMI26_MENU_ID "ZH-M7"
@@ -163,6 +166,9 @@ umi26_paint(unsigned seconds, int returning, int ios)
         umi26_label(152, 165, &zh_ram, accent, bg);
         umi26_label(460, 165, &zh_code7, dim, bg);
         umi26_number(740, 165, umi26_memory_result, light, bg);
+#ifdef UMI26_EXCHANGE
+        umi26_number(916, 165, m8_rounds, accent, bg);
+#endif
 #else
         umi26_label(152, 165, &zh_version, accent, bg);
 #endif

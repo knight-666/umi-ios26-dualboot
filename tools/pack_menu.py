@@ -80,11 +80,13 @@ def extract_shim(image, fd, dtb, ramdisk, payload):
     return raw[:size]
 
 
-def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False):
+def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, exchange=False):
     out = OUT.with_name("umi26-ram-m7") if memory else OUT.with_name("umi26-ram-u6") if report else (
         OUT.with_name("umi26-ram-06") if features else OUT.with_name("umi26-ram-05") if core7 else OUT)
+    if exchange:
+        out = OUT.with_name("umi26-ram-m8")
     efi = (out / "loader.efi").read_bytes()
-    verify_efi(efi, core7, features, report, memory)
+    verify_efi(efi, core7, features, report, memory, exchange)
     (tmp / "loader.efi").write_bytes(efi)
     for path in ("xnuloader/mkpayload.py", f"{UMI_TOOLS}/mkimage.py", f"{UMI_TOOLS}/bootshim.S"):
         copy_input(umi / path, tmp / path)
@@ -126,13 +128,14 @@ def main():
     profile.add_argument("--features", action="store_true", help="package only the ZH-06 diagnostic")
     profile.add_argument("--usb-report", action="store_true", help="package the U6 USB report diagnostic")
     profile.add_argument("--memory-test", action="store_true", help="package the M7 reservation test")
+    profile.add_argument("--exchange", action="store_true", help="package the M8 exchange test")
     parser.add_argument("--umi", required=True, type=Path, help="UMI checkout with original tools")
     parser.add_argument("--mu", required=True, type=Path, help="locally built UMI Mu-Silicium tree")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-menu-") as work:
             pack(Path(work).resolve(), args.umi, args.mu, args.core7, args.features, args.usb_report,
-                 args.memory_test)
+                 args.memory_test, args.exchange)
     except (ValueError, OSError, zlib.error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
