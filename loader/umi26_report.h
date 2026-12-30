@@ -10,7 +10,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    static const char reply[] = "OKAYM11-08-0";
+#elif defined(UMI26_MMU_TEST)
     static const char reply[] = "OKAYM10-08-0";
 #elif defined(UMI26_HEARTBEAT)
     static const char reply[] = "OKAYM9-08-0";

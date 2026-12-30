@@ -6,7 +6,11 @@
 #define M9_CODE 0x103000000ULL
 #define M9_DATA 0x140000000ULL
 #define M9_SIZE UMI26_PAGE_BYTES
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+#define M9_DATA_BYTES 0x54000ULL
+#define M9_REGION_BYTES(i) ((i) ? M9_DATA_BYTES : M9_SIZE)
+#define M9_PROGRAM_LIMIT 6144
+#elif defined(UMI26_MMU_TEST)
 #define M9_DATA_BYTES (4 * M9_SIZE)
 #define M9_REGION_BYTES(i) ((i) ? M9_DATA_BYTES : M9_SIZE)
 #define M9_PROGRAM_LIMIT 4096
@@ -76,8 +80,20 @@ static void m9_pause(efi_boot_services *bs)
 }
 #endif
 
+#ifdef UMI26_HANDOFF
+#include "umi26_m11_tables.h"
+#else
 #ifdef UMI26_MMU_TEST
 #include "umi26_m10_tables.h"
+#endif
+#endif
+
+/* When both CPUs have D-cache enabled clean before invalidating.
+ * Never lose CPU 7's newly written evidence by discarding a dirty line. */
+#ifdef UMI26_HANDOFF
+#define M9_RECEIVE_MODE 0
+#else
+#define M9_RECEIVE_MODE 1
 #endif
 
 static void m9_clean(void)
@@ -94,7 +110,13 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
 #ifdef UMI26_MMU_TEST
     for (unsigned off = 0; off < M9_DATA_BYTES; off += 4096)
         if (!m8_identity(M9_DATA + off, 1)) return M9_MAPPING;
+#ifdef UMI26_HANDOFF
+    if (m9_length() != M9_PROGRAM_LIMIT) return M9_ENV;
+    for (unsigned off = 0; off < M9_SIZE; off += 4096)
+        if (!m8_identity(M9_CODE + off, 1)) return M9_MAPPING;
+#else
     if (!m8_identity(M9_CODE, 1)) return M9_MAPPING;
+#endif
 #else
     if (!m8_identity(M9_CODE, 1) || !m8_identity(M9_DATA, 1)) return M9_MAPPING;
 #endif
@@ -102,7 +124,9 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     volatile uint8_t *code = m9_code();
     m9_clean();
     unsigned status = M9_COPY;
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    if (!m11_install(1)) goto cleanup;
+#elif defined(UMI26_MMU_TEST)
     if (!m10_write_tables(1)) goto cleanup;
 #endif
     for (unsigned i = 0; i < m9_length(); ++i) code[i] = m9_program[i];
@@ -112,6 +136,9 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     uint64_t start = READ_SYSREG(CNTVCT_EL0), last = start;
     uint64_t token = (start & 0x3fffffffULL) | 0x40000000ULL;
     uint64_t hz = READ_SYSREG(CNTFRQ_EL0);
+#ifdef UMI26_HANDOFF
+    if (!m11_inputs(token)) goto cleanup;
+#endif
     box->token = token;
     m8_sync((uintptr_t)box, 128, 0);
     if (box->token != token || box->ack || box->beat || box->done) goto cleanup;
@@ -119,16 +146,18 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     *release = 0;
     for (unsigned n = 0; n < 3000 && READ_SYSREG(CNTVCT_EL0) - start < 3 * hz; ++n) {
         m9_pause(bs);
-        m8_sync((uintptr_t)box + 128, 128, 1);
+        m8_sync((uintptr_t)box + 128, 128, M9_RECEIVE_MODE);
 #ifdef UMI26_MMU_TEST
         if (box->spare[7]) return M9_INVALID;
 #endif
         uint64_t beat = box->beat;
         if (beat != m9_beats) {
             if (beat != m9_beats + 1 || beat > M9_BEATS) return M9_INVALID;
-            m8_sync((uintptr_t)box + 128, 128, 1);
+            m8_sync((uintptr_t)box + 128, 128, M9_RECEIVE_MODE);
             uint64_t stamp = box->ticks;
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+            if (!m11_translated(box)) return M9_INVALID;
+#elif defined(UMI26_MMU_TEST)
             if (!m10_translated(box)) return M9_INVALID;
 #endif
             if (box->beat != beat ||
@@ -148,14 +177,22 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
         if (!box->done) continue;
         if (m9_beats != M9_BEATS || box->done != token) return M9_INVALID;
 #ifdef UMI26_MMU_TEST
-        m8_sync((uintptr_t)box + 128, 128, 1);
+        m8_sync((uintptr_t)box + 128, 128, M9_RECEIVE_MODE);
+#ifdef UMI26_HANDOFF
+        if (!m11_returned(box) || box->spare[7]) return M9_INVALID;
+#else
         if (!m10_returned(box) || box->spare[7]) return M9_INVALID;
+#endif
 #endif
         int state = m9_state();
         if (state == 1) {
             m9_pause(bs);
             if (m9_state() != 1) return M9_QUERY;
             *release = 1;
+#ifdef UMI26_HANDOFF
+            m8_sync((uintptr_t)m11_input(), M11_INPUT_LEN, 0);
+            if (!m11_check(m11_input(), token)) { status = M9_INVALID; goto cleanup; }
+#endif
             status = M7_OK;
             goto cleanup;
         }
@@ -163,7 +200,9 @@ static unsigned m9_execute(efi_boot_services *bs, int *release)
     }
     return m9_beats == M9_BEATS ? M9_OFF : M9_TIMEOUT;
 cleanup:
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    if (!m11_clear()) return M9_COPY;
+#elif defined(UMI26_MMU_TEST)
     if (!m10_write_tables(0)) return M9_COPY;
 #endif
     m9_clean();

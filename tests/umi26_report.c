@@ -83,7 +83,9 @@ int main(void)
 #ifdef UMI26_HEARTBEAT
     umi26_memory_result = 0;
     m9_beats = 5;
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+#define BEAT_HEADER "OKAYM11-"
+#elif defined(UMI26_MMU_TEST)
 #define BEAT_HEADER "OKAYM10-"
 #else
 #define BEAT_HEADER "OKAYM9-"
@@ -98,6 +100,13 @@ int main(void)
     assert(last_size == len && !memcmp(usb_tx_buf, BEAT_HEADER "16-5", len));
     printf("umi26-report: %.*s\n", (int)len - 4, (const char *)usb_tx_buf + 4);
     complete(USB_EP_IN, len, 1);
+#ifdef UMI26_HANDOFF
+    umi26_memory_result = 15;
+    m9_beats = 0;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(last_size == len && !memcmp(usb_tx_buf, BEAT_HEADER "15-0", len));
+    complete(USB_EP_IN, len, 1);
+#endif
     memcpy(usb_rx_buf, "getvar:all", 10);
     complete(USB_EP_OUT, 10, 1);
     assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));

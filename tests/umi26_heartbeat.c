@@ -8,7 +8,13 @@ static uint64_t now;
 #define CNTVCT_EL0 now
 #define CNTFRQ_EL0 19200000ULL
 #define READ_SYSREG(r) (r)
+#ifdef UMI26_HANDOFF
+static volatile uint64_t *m11_tables(void);
+static volatile uint8_t *m11_input(void);
+static const uint8_t m9_program[6144] = {1,2,3,4,5,6,7,8};
+#else
 static const uint8_t m9_program[] = {1,2,3,4,5,6,7,8};
+#endif
 static uint64_t m9_length(void) { return sizeof(m9_program); }
 static volatile struct m9_box *m9_data(void);
 static volatile uint8_t *m9_code(void);
@@ -18,7 +24,7 @@ static int m9_platform(void);
 static int m9_state(void);
 static int m9_start(uint64_t);
 static void m9_pause(efi_boot_services *);
-#ifdef UMI26_MMU_TEST
+#if defined(UMI26_MMU_TEST) && !defined(UMI26_HANDOFF)
 static volatile uint64_t *m10_tables(void);
 #endif
 #include "../loader/umi26_heartbeat.h"
@@ -28,21 +34,27 @@ enum test_mode { GOOD, ENVIRONMENT, CORE_BUSY, BAD_PA, REFUSED, BAD_CODE, MISSIN
                  EARLY_DONE, DONE_LOST, BUSY_OFF, OFF_CHANGED, DATA_DENIED, CODE_XP,
                  FREE_FAILED, RESTORE_FAILED, BAD_DONE, TABLE_CORRUPT, BAD_LAST_PAGE, MMU_DISABLED, WRONG_GRANULE,
                  WRONG_ROOT, AT_FAILED, WRONG_PHYSICAL, FAILED_BEAT, MMU_LEFT_ON,
-                 WRONG_RETURN, BAD_RESTORE, TRAP };
+                 WRONG_RETURN, BAD_RESTORE, TRAP, NO_DC, NO_IC, BAD_ROOT0, BAD_ARG, BAD_TREE, BAD_MAIR,
+                 BAD_SYNDROME, BAD_FAR, BAD_ELR, INPUT_CHANGED };
 static enum test_mode mode;
 static struct m9_box box;
-static uint8_t code[8];
+static uint8_t code[sizeof(m9_program)];
 static unsigned held, states, launches, frees;
 
 static volatile struct m9_box *m9_data(void) { assert(held == 2); return &box; }
 static volatile uint8_t *m9_code(void) { assert(held == 2); return code; }
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+static uint64_t tables[M11_WORDS];
+static uint8_t fixture[M11_INPUT_LEN];
+static volatile uint64_t *m11_tables(void) { assert(held == 2); return tables; }
+static volatile uint8_t *m11_input(void) { assert(held == 2); return fixture; }
+#elif defined(UMI26_MMU_TEST)
 static uint64_t tables[M10_WORDS];
 static volatile uint64_t *m10_tables(void) { assert(held == 2); return tables; }
 #endif
 static int m8_identity(uint64_t p, int w)
 {
-    assert(w && (p == M9_CODE || (p >= M9_DATA && p < M9_DATA + M9_DATA_BYTES)));
+    assert(w && ((p >= M9_CODE && p < M9_CODE + M9_SIZE) || (p >= M9_DATA && p < M9_DATA + M9_DATA_BYTES)));
     if (mode == BAD_LAST_PAGE && p == M9_DATA + M9_DATA_BYTES - 4096) return 0;
     return mode != BAD_PA;
 }
@@ -50,7 +62,11 @@ static void m8_sync(uint64_t p, uint64_t n, int inv)
 {
     assert(held == 2);
     if (inv) assert(p == (uintptr_t)&box.beat && n == 128);
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    assert(!inv);
+    if (mode == TABLE_CORRUPT && p == (uintptr_t)tables && tables[0])
+        tables[M11_WORDS - 1] = 3;
+#elif defined(UMI26_MMU_TEST)
     if (mode == TABLE_CORRUPT && p == (uintptr_t)tables && tables[129])
         tables[M10_WORDS-1] = 3;
 #endif
@@ -68,7 +84,19 @@ static int m9_start(uint64_t token)
 {
     assert(++launches == 1 && token == box.token && token && !box.ack);
     assert(!memcmp(code,m9_program,sizeof(code)));
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    unsigned valid = 0;
+    for (unsigned j = 0; j < M11_WORDS; ++j) valid += !!tables[j];
+    assert(valid == 9);
+    assert(tables[0] == 0x14000c003ULL && tables[2048 + 7] == 0x140010003ULL);
+    assert(tables[4096 + 129] == 0x140014003ULL && tables[6144 + 3] == 0x140014003ULL);
+    assert(tables[6144 + 34] == 0x140018003ULL);
+    assert(tables[8192 + 1024] == (M9_CODE | (1ULL<<54) | 0x783));
+    assert(tables[10240] == (M9_DATA | (3ULL<<53) | 0x703));
+    assert(tables[10240 + 16] == (M11_INPUT | (3ULL<<53) | 0x783));
+    assert(!tables[10240 + 17] && tables[10240 + 20] == (0x140050000ULL | (3ULL<<53) | 0x783));
+    assert(m11_check(fixture, token));
+#elif defined(UMI26_MMU_TEST)
     unsigned valid = 0;
     for (unsigned j=0; j<M10_WORDS; ++j) valid += !!tables[j];
     assert(valid == 5);
@@ -88,7 +116,13 @@ static void m9_pause(efi_boot_services *bs)
     if (box.ack == 5) {
 #ifdef UMI26_MMU_TEST
         box.spare[4] = 0x30 | (mode == MMU_LEFT_ON);
-        box.spare[5] = mode == WRONG_RETURN ? M10_ALIAS : M9_CODE;
+        box.spare[5] = mode == WRONG_RETURN ? M9_DATA : M9_CODE;
+#ifdef UMI26_HANDOFF
+        box.pc = M11_HIGH_CODE + 2048 + (mode == BAD_ELR ? 4 : 0);
+        box.affinity = M11_GUARD + (mode == BAD_FAR);
+        box.el = 0x96000007 + (mode == BAD_SYNDROME);
+        if (mode == INPUT_CHANGED) fixture[128] = 1;
+#endif
         box.spare[6] = mode == BAD_RESTORE ? 0 : 0x30;
 #endif
         if (mode != DONE_LOST) box.done = box.token + (mode == BAD_DONE);
@@ -96,7 +130,18 @@ static void m9_pause(efi_boot_services *bs)
     }
     assert(box.ack == box.beat);
     box.beat += mode == SKIPPED ? 2 : 1;
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    box.pc = mode == WRONG_PC ? M9_CODE : M11_HIGH_CODE;
+    box.spare[0] = mode == NO_DC ? 0x1001 : mode == NO_IC ? 5 : mode == MMU_DISABLED ? 0x1004 : 0x1005;
+    box.spare[1] = M11_REGIME ^ ((uint64_t)(mode == WRONG_GRANULE) << 30);
+    box.spare[2] = mode == WRONG_ROOT ? M9_DATA : M11_ROOT1;
+    box.spare[3] = mode == AT_FAILED ? 1 : mode == WRONG_PHYSICAL ? M9_DATA : M9_CODE;
+    box.spare[4] = M11_ARG_VA + (mode == BAD_ARG);
+    box.spare[5] = M11_TREE_VA + (mode == BAD_TREE);
+    box.spare[6] = M11_ROOT0 + (mode == BAD_ROOT0);
+    box.spare[8] = mode == BAD_MAIR ? 0x44 : 0xff;
+    if (mode == FAILED_BEAT && box.beat == 4) box.spare[0] = 0;
+#elif defined(UMI26_MMU_TEST)
     box.pc = mode == WRONG_PC ? M9_CODE : M10_ALIAS;
     box.spare[0] = mode != MMU_DISABLED;
     box.spare[1] = M10_TCR ^ ((uint64_t)(mode == WRONG_GRANULE) << 15);
@@ -165,7 +210,10 @@ static void check(enum test_mode m,unsigned status,unsigned beats,unsigned relea
     assert(umi26_memory_result==status && m9_beats==beats && frees==released);
     if (!status) {
         assert(launches==1 && !held);
-#ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+        for (unsigned j=0; j<M11_WORDS; ++j) assert(!tables[j]);
+        for (unsigned j=0; j<M11_INPUT_LEN; ++j) assert(!fixture[j]);
+#elif defined(UMI26_MMU_TEST)
         for (unsigned j=0; j<M10_WORDS; ++j) assert(!tables[j]);
 #endif
         for(unsigned j=0;j<sizeof(box);++j) assert(!((uint8_t *)&box)[j]);
@@ -200,7 +248,14 @@ int main(void)
     check(FAILED_BEAT,M9_INVALID,3,0);
     for(enum test_mode m=MMU_LEFT_ON;m<=BAD_RESTORE;++m) check(m,M9_INVALID,5,0);
     check(TRAP,M9_INVALID,0,0);
+#ifdef UMI26_HANDOFF
+    for(enum test_mode m=NO_DC;m<=BAD_MAIR;++m) check(m,M9_INVALID,0,0);
+    for(enum test_mode m=BAD_SYNDROME;m<=BAD_ELR;++m) check(m,M9_INVALID,5,0);
+    check(INPUT_CHANGED,M9_INVALID,5,2);
+    puts("PASS M11 supervisor");
+#else
     puts("PASS M10 supervisor");
+#endif
 #else
     puts("PASS M9: 23 supervisor cases");
 #endif

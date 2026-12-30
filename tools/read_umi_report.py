@@ -1,4 +1,4 @@
-"""Read a U6, M7, M8, M9 or M10 report and observe Android recovery. Never initiate a boot."""
+"""Read a U6 or M7 through M11 report and observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ COMMAND = ("-s", "UMI26U06", "getvar", "umi26-report")
 MEMORY = ("-s", "UMI26M07", "getvar", "umi26-report")
 EXCHANGE = ("-s", "UMI26M08", "getvar", "umi26-report")
 MMU = ("-s", "UMI26M10", "getvar", "umi26-report")
+HANDOFF = ("-s", "UMI26M11", "getvar", "umi26-report")
 HEARTBEAT = ("-s", "UMI26M09", "getvar", "umi26-report")
 MEMORY_STATUS = ("reserved, verified and released", "unusable firmware memory map",
                  "target range unavailable", "allocation failed", "unexpected allocation address",
@@ -77,6 +78,10 @@ def parse_mmu(text):
     return _beats(text, "M10")
 
 
+def parse_handoff(text):
+    return _beats(text, "M11")
+
+
 def _beats(text, profile):
     lines = [line.strip() for line in text.splitlines() if "umi26-report:" in line]
     pattern = rf"(?:\(bootloader\)\s*)?umi26-report:\s*{profile}-(0[0-8]|1[0-8])-([0-5])"
@@ -84,9 +89,9 @@ def _beats(text, profile):
     if not match:
         raise ValueError(f"missing, ambiguous or invalid {profile} response")
     status, beats = map(int, match.groups())
-    if profile == "M10" and status == 18:
+    if profile in ("M10", "M11") and status == 18:
         if beats not in (0, 5):
-            raise ValueError("inconsistent M10 table readback")
+            raise ValueError(f"inconsistent {profile} table readback")
     elif ((status in (0, 16) and beats != 5) or
             (status in (6, 7, 17) and beats not in (0, 5)) or
             (status == 14 and beats == 5) or
@@ -97,7 +102,15 @@ def _beats(text, profile):
                "affinity query failed", "program or mailbox readback failed")
     result = "RAM program verified, five beats, CPU 7 off and pages released" if status == 0 else (
         MEMORY_STATUS[status] if status < 9 else reasons[status - 10])
-    if profile == "M10":
+    if profile == "M11":
+        if status == 0:
+            result = ("High VA, synthetic boot arguments and device tree verified, five cached beats, "
+                      "CPU 7 off and pages released")
+        elif status == 15:
+            result = "exception or invalid handoff, heartbeat or exit"
+        elif status == 18:
+            result = "program, mailbox, page table or handoff readback failed"
+    elif profile == "M10":
         if status == 0:
             result = "16 KiB virtual execution, five beats, MMU restored, CPU 7 off and pages released"
         elif status == 18:
@@ -106,14 +119,27 @@ def _beats(text, profile):
             "result": result, "scope": "Fixed ARM64 program only. No XNU execution."}
 
 
-def collect(fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False):
+def _profile(memory, exchange, heartbeat, mmu, handoff):
+    if sum((memory, exchange, heartbeat, mmu, handoff)) > 1:
+        raise ValueError("select one menu")
+    if handoff:
+        return "M11", HANDOFF, parse_handoff
+    if mmu:
+        return "M10", MMU, parse_mmu
+    if heartbeat:
+        return "M9", HEARTBEAT, parse_heartbeat
+    if exchange:
+        return "M8", EXCHANGE, parse_exchange
+    if memory:
+        return "M7", MEMORY, parse_memory
+    return "U6", COMMAND, parse_report
+
+
+def collect(fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False, handoff=False):
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be 1 to 300 seconds")
     end = time.monotonic() + timeout
-    if sum((memory, exchange, heartbeat, mmu)) > 1:
-        raise ValueError("select one menu")
-    command = MMU if mmu else HEARTBEAT if heartbeat else EXCHANGE if exchange else MEMORY if memory else COMMAND
-    decoder = parse_mmu if mmu else parse_heartbeat if heartbeat else parse_exchange if exchange else parse_memory if memory else parse_report
+    _, command, decoder = _profile(memory, exchange, heartbeat, mmu, handoff)
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -161,14 +187,14 @@ def observe_return(adb, before, timeout=210):
     return False
 
 
-def watch(adb, fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False):
+def watch(adb, fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False, handoff=False):
+    profile, _, _ = _profile(memory, exchange, heartbeat, mmu, handoff)
     before = android_session(adb)
     if before is None:
         raise ValueError("start observation with one authorized, fully booted USB umi")
-    profile = "M10" if mmu else "M9" if heartbeat else "M8" if exchange else "M7" if memory else "U6"
     print(f"Ready for {profile}. Receiver will not initiate a reboot.", flush=True)
     try:
-        result = collect(fastboot, timeout, memory, exchange, heartbeat, mmu)
+        result = collect(fastboot, timeout, memory, exchange, heartbeat, mmu, handoff)
     except (TimeoutError, ValueError):
         result = {"diagnostic": profile, "status": None}
     print("Waiting for Android. Report status:", result["status"], flush=True)
@@ -185,6 +211,7 @@ def main():
     mode.add_argument("--memory-test", action="store_true", help="only query the M7 reservation menu")
     mode.add_argument("--exchange", action="store_true", help="only query the M8 exchange menu")
     mode.add_argument("--mmu-test", action="store_true", help="M10 CPU 7 with 16 KiB translation")
+    mode.add_argument("--handoff", action="store_true", help="only query the M11 high VA handoff menu")
     mode.add_argument("--heartbeat", action="store_true", help="only query the M9 RAM program menu")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
@@ -193,9 +220,10 @@ def main():
             parser.error("timeout must be 1 to 300 seconds")
         if args.watch_android:
             result = watch(args.watch_android, args.fastboot, args.timeout, args.memory_test,
-                           args.exchange, args.heartbeat, args.mmu_test)
+                           args.exchange, args.heartbeat, args.mmu_test, args.handoff)
         else:
-            result = collect(args.fastboot, args.timeout, args.memory_test, args.exchange, args.heartbeat, args.mmu_test)
+            result = collect(args.fastboot, args.timeout, args.memory_test, args.exchange,
+                             args.heartbeat, args.mmu_test, args.handoff)
         rendered = json.dumps(result, indent=2)
         print(rendered)
         if args.save:

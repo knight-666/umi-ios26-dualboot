@@ -19,7 +19,8 @@ def verify(output, expected, inside):
         raise ValueError(f"expected exactly one M7 result with status {expected}")
 
 
-def probe(umi, firmware, qemu, exchange=False, heartbeat=False, mmu=False):
+def probe(umi, firmware, qemu, exchange=False, heartbeat=False, mmu=False, handoff=False):
+    mmu = mmu or handoff
     heartbeat = heartbeat or mmu
     paired = exchange or heartbeat
     with tempfile.TemporaryDirectory() as tmp:
@@ -31,15 +32,19 @@ def probe(umi, firmware, qemu, exchange=False, heartbeat=False, mmu=False):
                         "-fshort-wchar", "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra",
                         *(["-DUMI26_HEARTBEAT"] if heartbeat else []),
                         *(["-DUMI26_MMU_TEST"] if mmu else []),
+                        *(["-DUMI26_HANDOFF"] if handoff else []),
                         "-Werror", "-Wno-unused-function", "-I", ".", "-I", ROOT / "loader",
                         "-I", ROOT / "kernel", "-c", ROOT / "tests" / source, "-o", "mem.obj"]
         subprocess.run(compiler, cwd=tmp, check=True)
         cases = [("6G", 0xa1000000, 0), ("2G", 0xa1000000, 2), ("6G", 0x140000000, 2)]
         if mmu:
-            cases.append(("6G", 0xa1000000, 15))
+            cases.extend([("6G", 0xa1000000, 15)] * (4 if handoff else 1))
+        fault = 0
         for size, base, expected in cases:
             if expected == 15:
-                subprocess.run([*compiler, "-DUMI26_TEST_MISSING_ALIAS"], cwd=tmp, check=True)
+                fault += 1
+                flag = f"-DUMI26_TEST_FAULT={fault}" if handoff else "-DUMI26_TEST_MISSING_ALIAS"
+                subprocess.run([*compiler, flag], cwd=tmp, check=True)
             subprocess.run(["lld-link", "/nodefaultlib", "/entry:efi_main",
                             "/subsystem:efi_application", f"/base:{base:#x}", "/timestamp:0",
                             "/out:fat/EFI/BOOT/BOOTAA64.EFI", "mem.obj"], cwd=tmp, check=True)
@@ -53,10 +58,11 @@ def probe(umi, firmware, qemu, exchange=False, heartbeat=False, mmu=False):
                                  cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  check=True, timeout=45)
             if paired:
-                name = "M10" if mmu else "M9" if heartbeat else "M8"
+                name = "M11" if handoff else "M10" if mmu else "M9" if heartbeat else "M8"
                 frames = re.findall(b"UMI26-" + name.encode() + rb"=([^\r\n]*)", run.stdout)
                 success = b"00-5" if heartbeat else b"00-3"
-                if frames != ([success] if expected == 0 else [f"{expected:02d}-0".encode()]):
+                failure = f"{expected:02d}-{5 if fault == 4 else 0}".encode()
+                if frames != ([success] if expected == 0 else [failure]):
                     raise ValueError(f"unexpected {name} results: {frames}")
             else:
                 verify(run.stdout, expected, base == 0x140000000)
@@ -73,5 +79,6 @@ if __name__ == "__main__":
     profile.add_argument("--exchange", action="store_true", help="run M8 with CPU 0 and CPU 7")
     profile.add_argument("--heartbeat", action="store_true", help="M9 independent ARM64 program")
     profile.add_argument("--mmu-test", action="store_true", help="M10 translated ARM64 program")
+    profile.add_argument("--handoff", action="store_true", help="M11 upper VA, boot args and guard fault")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.qemu, opts.exchange, opts.heartbeat, opts.mmu_test)
+    probe(opts.umi, opts.firmware, opts.qemu, opts.exchange, opts.heartbeat, opts.mmu_test, opts.handoff)

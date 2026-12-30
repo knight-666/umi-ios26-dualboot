@@ -13,7 +13,22 @@ static int64_t psci_call(uint64_t, uint64_t, uint64_t, uint64_t);
 
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
-#ifdef UMI26_TEST_MISSING_ALIAS
+#if defined(UMI26_HANDOFF) && defined(UMI26_TEST_FAULT)
+    /* Test-only damage after CPU 0 checks the tables and fixture. */
+    if (op == 0xc4000003) {
+#if UMI26_TEST_FAULT == 1
+        m11_tables()[M11_SLOT(3, M11_L2(M11_HIGH_CODE))] = 0;
+#elif UMI26_TEST_FAULT == 2
+        m11_input()[UMI26_DT_BYTES + 96] ^= 4;
+#elif UMI26_TEST_FAULT == 3
+        m11_input()[144] ^= 1;
+#elif UMI26_TEST_FAULT == 4
+        m11_tables()[M11_SLOT(5, M11_L3(M11_GUARD))] = M11_INPUT | M11_NX | 0x783;
+#endif
+        m8_sync(M11_INPUT, M11_INPUT_LEN, 0);
+        m8_sync(M11_ROOT0, 6 * M9_SIZE, 0);
+    }
+#elif defined(UMI26_TEST_MISSING_ALIAS)
     /* Simulate loss of only the executable alias after table validation.
      * Identity vectors must catch the instruction abort without a false beat. */
     if (op == 0xc4000003) {
@@ -35,7 +50,11 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 #ifdef UMI26_HEARTBEAT
     umi26_heartbeat_once(st->bs);
 #ifdef UMI26_MMU_TEST
+#ifdef UMI26_HANDOFF
+    char16 line[] = L"UMI26-M11=00-0\r\n";
+#else
     char16 line[] = L"UMI26-M10=00-0\r\n";
+#endif
     line[13] += m9_beats;
 #else
     char16 line[] = L"UMI26-M9=00-0\r\n";
