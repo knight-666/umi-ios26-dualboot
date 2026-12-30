@@ -23,6 +23,9 @@ static efi_status umi26_seed(efi_boot_services *bs, uint8_t *p)
     return 0;
 #endif
 }
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY)
+static int observed_start, injected;
+#endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
 #ifdef M12_SIMULATE_STALLED_EXIT
@@ -35,6 +38,22 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
     register uint64_t x2 __asm__("x2") = entry, x3 __asm__("x3") = argument;
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
         :: "x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","memory");
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY)
+    /* Exercise the production watcher with a fault only after the real
+     * guest CPU transferred control to XNU and actually powered off. */
+    if (op == 0xc4000003 && !x0) observed_start = 1;
+    if (op == 0xc4000004 && observed_start && !injected && x0 == 1) {
+        volatile uint64_t *sample = (volatile uint64_t *)M12_SAMPLE;
+        if (*sample != 0x2144523331494d55ULL) return -1;
+        injected = 1;
+#ifdef M13_LOST_SAMPLE
+        *sample = 0;
+        __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(sample) : "memory");
+#else
+        return -1;
+#endif
+    }
+#endif
     return (int64_t)x0;
 }
 #include "umi26_m12.h"
@@ -46,6 +65,13 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 #ifdef M12_SIMULATE_STALLED_EXIT
     /* A held kernel may still use the window. Releasing it is a test failure. */
     if (m12_state() != 0 || umi26_memory_owner(st->bs, 1)) umi26_memory_result = 15;
+#endif
+#ifdef M13_LOST_SAMPLE
+    if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory))
+        umi26_memory_result = 15;
+#elif defined(M13_UNKNOWN_AFFINITY)
+    if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, 1))
+        umi26_memory_result = 15;
 #endif
 #ifdef UMI26_M13
     const char16 hex[] = L"0123456789ABCDEF";

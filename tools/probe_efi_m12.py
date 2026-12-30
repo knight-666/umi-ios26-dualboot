@@ -29,13 +29,18 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False):
                  ("6G", 0xa1000000, b"16-4")]
         if m13:
             compiler.append("-DUMI26_M13")
-            cases.pop()  # Only the original paired kernel has a hold flag.
+            # M13 has no hold flag. Inject after real CPU_OFF in the EFI harness.
+            cases[-1:] = [("6G", 0xa1000000, b"21-4"), ("6G", 0xa1000000, b"17-4")]
         profile = b"M13" if m13 else b"M12"
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected == b"20-0" else []
             if expected == b"16-4":
                 flags.append("-DM12_SIMULATE_STALLED_EXIT")
+            if expected == b"21-4":
+                flags.append("-DM13_LOST_SAMPLE")
+            if expected == b"17-4":
+                flags.append("-DM13_UNKNOWN_AFFINITY")
             subprocess.run([*compiler, *flags], cwd=tmp, check=True)
             subprocess.run(["lld-link", "/nodefaultlib", "/entry:efi_main",
                             "/subsystem:efi_application", f"/base:{base:#x}", "/timestamp:0",
