@@ -28,6 +28,13 @@ static int observed_start, injected;
 #endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
+#ifdef M14_MASK_TIMER
+    if (op == 0xc4000003) {
+        volatile uint64_t *mode = (volatile uint64_t *)M12_SAMPLE + 7;
+        *mode = 1;
+        __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(mode) : "memory");
+    }
+#endif
 #ifdef M12_SIMULATE_STALLED_EXIT
     if (op == 0xc4000003) {
         *(volatile uint64_t *)M12_HOLD = 1;
@@ -73,7 +80,13 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, 1))
         umi26_memory_result = 15;
 #endif
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+    if ((umi26_memory_result == 0 || umi26_memory_result == 23) &&
+        (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))
+        umi26_memory_result = 15;
+    char16 line[] = L"UMI26-M14=00-0-0\r\n";
+    line[15] += m14_count;
+#elif defined(UMI26_M13)
     const char16 hex[] = L"0123456789ABCDEF";
     char16 line[] = L"UMI26-M13=00-0-00\r\n";
     line[15] = hex[(m13_flags >> 4) & 15];

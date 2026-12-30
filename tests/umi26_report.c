@@ -14,7 +14,9 @@ static unsigned umi26_memory_result;
 #ifdef UMI26_M12
 static unsigned m12_stage;
 #endif
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+static unsigned m14_count;
+#elif defined(UMI26_M13)
 static unsigned m13_flags;
 #endif
 #ifdef UMI26_HEARTBEAT
@@ -86,7 +88,26 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+    /* Include one out-of-range value in each dimension. The host checks
+     * every response, including the rejection of contradictory tuples. */
+    for (umi26_memory_result = 0; umi26_memory_result <= 25; ++umi26_memory_result) {
+        for (m12_stage = 0; m12_stage <= 6; ++m12_stage) {
+            for (m14_count = 0; m14_count <= 3; ++m14_count) {
+                complete(USB_EP_OUT, sizeof(query) - 1, 1);
+                assert(umi26_io_state == U6_TX && last_size == 14);
+                assert(!memcmp(usb_tx_buf, "OKAYM14-", 8));
+                int ok = !umi26_memory_result && m12_stage == 5 && m14_count == 1;
+                assert((!memcmp(usb_tx_buf + 8, "00-5-1", 6)) == ok);
+                printf("umi26-report: %.*s\n", 10, (const char *)usb_tx_buf + 4);
+                complete(USB_EP_IN, 14, 1);
+            }
+        }
+    }
+    memcpy(usb_rx_buf, "getvar:all", 10);
+    complete(USB_EP_OUT, 10, 1);
+    assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
+#elif defined(UMI26_M13)
     static const struct { unsigned status, stage, flags; const char *reply; } cases[] = {
         {8, 0, 0, "08-0-00"}, {0, 4, 0xff, "00-4-FF"}, {0, 4, 0x11, "00-4-11"},
         {16, 4, 0x3f, "16-4-3F"}, {0, 4, 0x10, "21-4-10"}, {21, 4, 1, "21-4-01"},

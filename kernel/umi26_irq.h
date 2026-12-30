@@ -37,6 +37,7 @@ umi26_wait_clear(uintptr_t address, uint32_t mask)
     return false;
 }
 
+#ifndef UMI26_M14
 static bool
 umi26_enable_timer(uintptr_t frame)
 {
@@ -63,4 +64,5 @@ umi26_enable_timer(uintptr_t frame)
     irq_sync();
     return umi26_wait_clear(frame, 8) && (irq_read32(bank + 0x100) & timer);
 }
+#endif /* !UMI26_M14 */
 #endif

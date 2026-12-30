@@ -5,7 +5,9 @@
 #include "umi26_observe.h"
 #ifdef UMI26_M12
 #include "umi26_m12.h"
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+#define UMI26_MENU_ID "ZH-M14"
+#elif defined(UMI26_M13)
 #define UMI26_MENU_ID "ZH-M13"
 #else
 #define UMI26_MENU_ID "ZH-M12"
@@ -182,7 +184,10 @@ umi26_paint(unsigned seconds, int returning, int ios)
         umi26_label(152, 165, &zh_ram, accent, bg);
         umi26_label(460, 165, &zh_code7, dim, bg);
         umi26_number(740, 165, umi26_memory_result, light, bg);
-#ifdef UMI26_M12
+#ifdef UMI26_M14
+        umi26_number(828, 165, m12_stage, accent, bg);
+        umi26_number(916, 165, m14_count > 2 ? 2 : m14_count, light, bg);
+#elif defined(UMI26_M12)
         umi26_number(916, 165, m12_stage, accent, bg);
 #elif defined(UMI26_HEARTBEAT)
         umi26_number(916, 165, m9_beats, accent, bg);

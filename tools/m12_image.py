@@ -1,4 +1,4 @@
-"""Stage a locally linked, stage-4-only ARM64 XNU in a private EFI build."""
+"""Stage one locally linked ARM64 XNU diagnostic in a private EFI build."""
 import hashlib
 from pathlib import Path
 import struct
@@ -16,16 +16,24 @@ FIELDS = {"__start", "_start_first_cpu", "_umi26_live", "_umi26_trust_sample",
           "_ml_enable_monitor", "_sart_bootstrap", "_umi26_check_early", "_arm_vm_init"}
 
 
-def collect_symbols(lines, virtual, m13=False):
-    family = "m13" if m13 else "paired" if virtual else "m12"
+def _family(virtual, m13, m14):
+    if m13 and m14:
+        raise ValueError("select one XNU diagnostic")
+    if m13 or m14:
+        return "m14" if m14 else "m13"
+    return "paired" if virtual else "m12"
+
+
+def collect_symbols(lines, virtual, m13=False, m14=False):
+    family = _family(virtual, m13, m14)
     need = FIELDS | {f"_umi26_{family}_off", f"_umi26_{family}_state"}
-    if m13:
-        need.update({"_umi26_m13_ready", "_umi26_m13_sample",
-                     "_umi26_m13_hvc" if virtual else "_umi26_m13_smc"})
+    if m13 or m14:
+        need.update({f"_umi26_{family}_ready", f"_umi26_{family}_sample",
+                     f"_umi26_{family}_hvc" if virtual else f"_umi26_{family}_smc"})
     elif virtual:
         need.add("_umi26_paired_hold")
-    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13") if v != family)
-    forbidden = {"_umi26_irq_selftest", "_umi26_m13_smc" if virtual else "_umi26_m13_hvc"}
+    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13", "m14") if v != family)
+    forbidden = {"_umi26_irq_selftest", f"_umi26_{family}_smc" if virtual else f"_umi26_{family}_hvc"}
     values = {}
     for line in lines:
         parts = line.split()
@@ -56,24 +64,26 @@ def clear_seed(ram):
     return pos
 
 
-def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False):
+def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False):
+    family = _family(virtual, m13, m14)
     if image.stat().st_size > 0x4000000:
         raise ValueError("oversize kernel")
     data = image.read_bytes()
     if subprocess.check_output([nm, "-u", image]).strip():
         raise ValueError("unresolved kernel references")
-    syms = collect_symbols(subprocess.check_output([nm, image], text=True).splitlines(), virtual, m13)
+    syms = collect_symbols(subprocess.check_output([nm, image], text=True).splitlines(), virtual, m13, m14)
     ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual)
     if len(ram) != RAM_BYTES:
         raise ValueError("wrong XNU memory layout")
     # Remove the QEMU fixture seed. Only obtain a fresh one at runtime on umi.
     seed = clear_seed(ram)
     offsets = {}
+    spans = []
     for key, name, width in (
             ("ENTRY", "__start", 4), ("LIVE", "_umi26_live", 266),
             ("TTEP", "_cpu_ttep", 8), ("IRQ", "_umi26_irq_stage", 4),
             ("COUNT", "_umi26_irq_count", 8), ("BOOT", "_bootstrap_pagetables", 32768),
-            ("OFF", "_umi26_m13_state" if m13 else "_umi26_paired_state" if virtual else "_umi26_m12_state", 8)):
+            ("OFF", f"_umi26_{family}_state", 8)):
         phys = syms[name] - mmu.BASE + mmu.PHYS
         if not mmu.LOAD <= phys <= mmu.TREE - width or phys % (4 if width == 4 else 8):
             raise ValueError(f"invalid symbol address for {name}")
@@ -81,14 +91,15 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False):
         if key in ("OFF", "IRQ", "COUNT") and any(ram[off:off+width]):
             raise ValueError("stale CPU 7 result")
         offsets[key] = phys
+        spans.append((phys, phys + width))
     if len(set(offsets.values())) != len(offsets) or offsets["BOOT"] % 16384:
         raise ValueError("unexpected kernel layout")
-    if m13:
-        sample = syms["_umi26_m13_sample"] - mmu.BASE + mmu.PHYS
+    if m13 or m14:
+        sample = syms[f"_umi26_{family}_sample"] - mmu.BASE + mmu.PHYS
         if (not mmu.LOAD <= sample <= mmu.TREE - 128 or sample % 128 or
                 any(ram[sample - mmu.LOAD:sample - mmu.LOAD + 64]) or
-                any(sample <= a < sample + 64 for a in offsets.values())):
-            raise ValueError("invalid M13 status record")
+                any(lo < sample + 64 and sample < hi for lo, hi in spans)):
+            raise ValueError(f"invalid {family.upper()} status record")
         offsets["SAMPLE"] = sample
     elif virtual:
         hold = syms["_umi26_paired_hold"] - mmu.BASE + mmu.PHYS
@@ -102,6 +113,7 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False):
     text = "".join(f"#define M12_{k} {v:#x}ULL\n" for k, v in offsets.items())
     text += f'#define M12_PC_WORD ".quad {offsets["ENTRY"]:#x}\\n"\n'
     text += f"#define M12_VIRTUAL {int(virtual)}\n"
+    text += f"#define M12_PROFILE {14 if m14 else 13 if m13 else 12}\n"
     (tmp / "m12-config.h").write_text(text)
     print(f"Local {'QEMU' if virtual else 'umi'} XNU {image.name}, "
           f"sha256={hashlib.sha256(data).hexdigest()}, entry={offsets['ENTRY']:#x}", flush=True)

@@ -3,7 +3,7 @@
 #include <arm/cpu_internal.h>
 #include <arm/machine_routines.h>
 #include <arm/rtclock.h>
-#ifdef UMI26_QEMU_VIRT
+#if defined(UMI26_QEMU_VIRT) || defined(UMI26_M14)
 #include <kern/processor.h>
 #include <kern/thread.h>
 #endif
@@ -97,6 +97,9 @@ static uint64_t irq_ticks(void) { return __builtin_arm_rsr64("CNTVCT_EL0"); }
 static bool split_eoi;
 extern void umi26_progress(unsigned stage);
 
+#ifdef UMI26_M14
+#include "umi26_m14.h"
+#else
 #ifdef UMI26_QEMU_VIRT
 /* Exercise the CPU's exception vectors before the rest of IOKit starts.
  * This test is excluded from the UMI build. Never call it on a phone. */
@@ -265,4 +268,5 @@ pe_init_fiq(void)
     umi26_irq_stage = 5;
     umi26_progress(5);
 }
+#endif /* UMI26_M14 */
 #endif /* UMI26_M13 */

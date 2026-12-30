@@ -58,9 +58,11 @@ umi26_progress(unsigned stage)
     publish_line(&umi26_live.beat);
 }
 
-#if defined(UMI26_M12) || defined(UMI26_M13)
+#if defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14)
 int
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+umi26_m14_ready(void)
+#elif defined(UMI26_M13)
 umi26_m13_ready(void)
 #else
 umi26_m12_ready(void)

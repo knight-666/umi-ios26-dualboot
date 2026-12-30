@@ -14,12 +14,12 @@ else:
     from m12_image import stage
 
 
-def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False):
+def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True, m13=m13)
+        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14)
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -31,10 +31,17 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False):
             compiler.append("-DUMI26_M13")
             # M13 has no hold flag. Inject after real CPU_OFF in the EFI harness.
             cases[-1:] = [("6G", 0xa1000000, b"21-4"), ("6G", 0xa1000000, b"17-4")]
-        profile = b"M13" if m13 else b"M12"
+        if m14:
+            compiler.append("-DUMI26_M14")
+            cases = [("6G", 0xa1000000, b"00-5-1"), ("6G", 0xa1000000, b"23-5-0"),
+                     ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
+                     ("6G", 0xa1000000, b"20-0-0")]
+        profile = b"M14" if m14 else b"M13" if m13 else b"M12"
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
-            flags = ["-DM12_NO_RNG"] if expected == b"20-0" else []
+            flags = ["-DM12_NO_RNG"] if expected.startswith(b"20-0") else []
+            if expected == b"23-5-0":
+                flags.append("-DM14_MASK_TIMER")
             if expected == b"16-4":
                 flags.append("-DM12_SIMULATE_STALLED_EXIT")
             if expected == b"21-4":
@@ -72,6 +79,8 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--m14", action="store_true", help="paired XNU one-shot IRQ test")
+    mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13)
+    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14)

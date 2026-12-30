@@ -1,4 +1,4 @@
-/* M12 and M13. A single build-time ARM64 image is run in an exclusively
+/* M12 through M14. A single build-time ARM64 image is run in an exclusively
  * claimed 2 GiB window. No address, bytes or commands from USB. */
 #ifndef UMI26_M12_H
 #define UMI26_M12_H
@@ -32,10 +32,17 @@ _Static_assert(M12_TOP == M12_LOAD + M12_SIZE &&
     "M12 image bounds");
 
 static unsigned umi26_memory_result = M7_NOT_RUN, m12_stage;
-#if defined(UMI26_M13) != defined(M12_SAMPLE)
+#if (defined(UMI26_M13) || defined(UMI26_M14)) != defined(M12_SAMPLE)
 #error "Mismatch between the XNU profile and its EFI supervisor"
 #endif
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+#if M12_PROFILE != 14 || defined(UMI26_M13)
+#error "M14 requires the one-shot timer profile"
+#endif
+#include "umi26_m14_check.h"
+_Static_assert(M12_IN(M12_SAMPLE, 64) && !(M12_SAMPLE & 127), "M14 record bounds");
+static unsigned m14_count;
+#elif defined(UMI26_M13)
 #include "umi26_m13_check.h"
 _Static_assert(M12_IN(M12_SAMPLE, 64) && !(M12_SAMPLE & 127), "M13 record bounds");
 static unsigned m13_flags;
@@ -103,7 +110,12 @@ static uint32_t m12_read32(uint64_t addr)
     return *(volatile uint32_t *)addr;
 }
 
+#ifdef UMI26_M14
+#define m12_progress_ok m14_progress_ok
+#define m12_finished m14_finished
+#else
 #include "umi26_m12_check.h"
+#endif
 
 static unsigned m12_watch(efi_boot_services *bs, int *release)
 {
@@ -129,16 +141,26 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
                           m12_read64(M12_OFF), m12_read64(M12_TTEP), M12_BOOT,
                           m12_read32(M12_IRQ), m12_read64(M12_COUNT))) return 15;
         *release = 1;
-#ifdef UMI26_M13
+#if defined(UMI26_M13) || defined(UMI26_M14)
         uint64_t sample[8];
         m8_sync(M12_SAMPLE, 128, 0);
         for (unsigned j = 0; j < 8; ++j)
             sample[j] = ((volatile uint64_t *)M12_SAMPLE)[j];
+#ifdef UMI26_M14
+        uint64_t count = m12_read64(M12_COUNT);
+        m14_count = count < 2 ? (unsigned)count : 2;
+        return m14_decode(sample, m12_stage, count);
+#else
         if (!m13_decode(sample, M12_CORE, &m13_flags)) return 21;
+#endif
 #endif
         return M7_OK;
     }
+#ifdef UMI26_M14
+    return m12_stage >= 4 ? 16 : 14;
+#else
     return m12_stage == 4 ? 16 : 14;
+#endif
 }
 
 static unsigned m12_run(efi_boot_services *bs, int *release)
@@ -165,7 +187,7 @@ static unsigned m12_run(efi_boot_services *bs, int *release)
         !umi26_layout_ok(UMI26_TRIAL_BASE, UMI26_TRIAL_SIZE - UMI26_LOG_BYTES,
                          M12_TOP, m12_read64(M12_ARGS + 8), m12_read64(M12_ARGS + 96),
                          m12_read32(M12_ARGS + 104))) return 19;
-#ifdef UMI26_M13
+#if defined(UMI26_M13) || defined(UMI26_M14)
     if (m12_read64(M12_SAMPLE)) return 19;
 #endif
     uint8_t *seed = (uint8_t *)M12_SEED;

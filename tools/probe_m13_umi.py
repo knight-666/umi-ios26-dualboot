@@ -23,9 +23,10 @@ def fixture(missing):
     return data
 
 
-def probe(kernel, loader, nm, qemu, missing=False):
+def probe(kernel, loader, nm, qemu, missing=False, *, m14=False):
+    prefix = '_umi26_m14_' if m14 else '_umi26_m13_'
     lines = subprocess.check_output([nm, kernel], text=True).splitlines()
-    symbols = m12_image.collect_symbols(lines, False, True)
+    symbols = m12_image.collect_symbols(lines, False, m13=not m14, m14=m14)
     needed = {name for name in previous.NEEDED if not name.startswith("_umi26_m12_")}
     for line in lines:
         fields = line.split()
@@ -34,16 +35,16 @@ def probe(kernel, loader, nm, qemu, missing=False):
     mmu.require(needed <= symbols.keys(), "incomplete XNU symbols")
     ram, efi, switch = mmu.prepare(kernel.read_bytes(), symbols, m12_image.SIZE, bytes(84))
     start = symbols["__start"] - mmu.BASE + mmu.PHYS
-    efi[0x2800:0x3800] = previous.embedded_entry(loader.read_bytes(), ram, start, m13=True)
+    efi[0x2800:0x3800] = previous.embedded_entry(loader.read_bytes(), ram, start, m13=not m14, m14=m14)
     with mmu.guest_session(qemu, ram, efi, m12_image.SIZE, False,
-                           m12=True, gic_fixture=fixture(missing)) as cpu:
+                           m12=True, gic_fixture=None if m14 else fixture(missing)) as cpu:
         mmu.exercise(cpu, symbols, switch, m12_image.SIZE, m12=True)
-        sample = symbols["_umi26_m13_sample"]
-        state = symbols["_umi26_m13_state"]
+        sample = symbols[prefix + "sample"]
+        state = symbols[prefix + "state"]
         mmu.require(cpu.read(sample, 64) == bytes(64) and cpu.read(state, 8) == bytes(8),
                     "stale sample or CPU_OFF marker")
-        cpu.run_to(symbols["_umi26_m13_off"])
-        smc = symbols["_umi26_m13_smc"]
+        cpu.run_to(symbols[prefix + "off"])
+        smc = symbols[prefix + "smc"]
         cpu.run_to(smc)
         mmu.require(cpu.read(smc, 4) == struct.pack("<I", 0xd4000003) and
                     [cpu.reg(i) for i in range(4)] == [0x84000002, 0, 0, 0], "wrong CPU_OFF")
@@ -51,6 +52,11 @@ def probe(kernel, loader, nm, qemu, missing=False):
         mmu.require(cpu.read(symbols["_umi26_irq_stage"], 4) == bytes(4) and
                     cpu.read(symbols["_umi26_irq_count"], 8) == bytes(8), "unexpected IRQ activity")
         a = struct.unpack("<8Q", cpu.read(sample, 64))
+        if m14:
+            mmu.require(a == (0x2149523431494d55, 22, 0, 0, 0, 0, 1, 0),
+                        f"expected unavailable GIC and unchanged timer, got {a}")
+            print("PASS M14: UMI layout, no GIC, status 22, stopped before SMC", flush=True)
+            return
         target = (2**64 - 1,) * 3 if missing else (0x70000000010, 0xe0000, 0)
         mmu.require(a[:2] == (0x2144523331494d55, 0x12) and a[2:5] == target and
                     a[5] == 2**64 - 1 and a[6] <= 7 and 0 < a[7] < 19200000, f"unexpected GIC sample {a}")
@@ -63,6 +69,7 @@ if __name__ == "__main__":
     parser.add_argument("--loader", type=Path, required=True)
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--m14", action="store_true", help="require safe exit on missing GIC")
     opts = parser.parse_args()
-    for absent in (False, True):
-        probe(opts.kernel, opts.loader, opts.nm, opts.qemu, absent)
+    for absent in ((False,) if opts.m14 else (False, True)):
+        probe(opts.kernel, opts.loader, opts.nm, opts.qemu, absent, m14=opts.m14)

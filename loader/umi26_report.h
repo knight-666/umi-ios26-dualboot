@@ -5,6 +5,9 @@
 #if defined(UMI26_M13) && !defined(UMI26_M12)
 #error "M13 requires the M12 stage monitor"
 #endif
+#if defined(UMI26_M14) && (!defined(UMI26_M12) || defined(UMI26_M13))
+#error "M14 requires the M12 stage monitor without the M13 sampler"
+#endif
 #if defined(UMI26_M12) && (!defined(UMI26_MEMORY_TEST) || !defined(UMI26_USB_REPORT) || \
     defined(UMI26_HEARTBEAT) || defined(UMI26_MMU_TEST) || defined(UMI26_HANDOFF) || \
     defined(UMI26_EXCHANGE) || defined(UMI26_CORE7) || defined(UMI26_QEMU_PROGRESS))
@@ -18,7 +21,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+    static const char reply[] = "OKAYM14-08-0-0";
+#elif defined(UMI26_M13)
     static const char reply[] = "OKAYM13-08-0-00";
     static const char hex[] = "0123456789ABCDEF";
 #elif defined(UMI26_M12)
@@ -39,7 +44,23 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#ifdef UMI26_M13
+#ifdef UMI26_M14
+    /* Never turn a partial run, an early IRQ or multiple IRQs into success.
+     * Two is a saturating count. Invalid tuples keep the not-run response. */
+    unsigned status = umi26_memory_result, stage = m12_stage;
+    unsigned count = m14_count > 2 ? 2 : m14_count;
+    if (stage <= 5 && (!count || stage == 5) &&
+        ((!status && stage == 5 && count == 1) ||
+         (!stage && ((status >= 1 && status <= 8) || (status >= 10 && status <= 20))) ||
+         status == 6 || status == 7 || (status >= 14 && status <= 18) ||
+         (status == 22 && stage == 4) || (status == 23 && stage == 5) ||
+         (status == 24 && stage >= 4))) {
+        out[8] = '0' + status / 10;
+        out[9] = '0' + status % 10;
+        out[11] = '0' + stage;
+        out[13] = '0' + count;
+    }
+#elif defined(UMI26_M13)
     /* The timer condition bit is defined only for an enabled timer. */
     unsigned flags = m13_flags, status = umi26_memory_result;
     if (status <= 21 && status != 9 && m12_stage <= 4 && (status || m12_stage == 4) &&
