@@ -23,20 +23,20 @@ def fixture(missing):
     return data
 
 
-def probe(kernel, loader, nm, qemu, missing=False, *, m14=False, m15=False):
-    timer = m14 or m15
-    prefix = '_umi26_m15_' if m15 else '_umi26_m14_' if m14 else '_umi26_m13_'
+def probe(kernel, loader, nm, qemu, missing=False, *, m14=False, m15=False, m16=False):
+    timer = m14 or m15 or m16
+    prefix = '_umi26_m16_' if m16 else '_umi26_m15_' if m15 else '_umi26_m14_' if m14 else '_umi26_m13_'
     lines = subprocess.check_output([nm, kernel], text=True).splitlines()
-    symbols = m12_image.collect_symbols(lines, False, m13=not timer, m14=m14, m15=m15)
+    symbols = m12_image.collect_symbols(lines, False, m13=not timer, m14=m14, m15=m15, m16=m16)
     needed = {name for name in previous.NEEDED if not name.startswith("_umi26_m12_")}
     for line in lines:
         fields = line.split()
         if len(fields) == 3 and fields[2] in needed:
             symbols[fields[2]] = int(fields[0], 16)
     mmu.require(needed <= symbols.keys(), "incomplete XNU symbols")
-    ram, efi, switch = mmu.prepare(kernel.read_bytes(), symbols, m12_image.SIZE, bytes(84))
+    ram, efi, switch = mmu.prepare(kernel.read_bytes(), symbols, m12_image.SIZE, bytes(84), headless=m16)
     start = symbols["__start"] - mmu.BASE + mmu.PHYS
-    efi[0x2800:0x3800] = previous.embedded_entry(loader.read_bytes(), ram, start, m13=not timer, m14=m14, m15=m15)
+    efi[0x2800:0x3800] = previous.embedded_entry(loader.read_bytes(), ram, start, m13=not timer, m14=m14, m15=m15, m16=m16)
     with mmu.guest_session(qemu, ram, efi, m12_image.SIZE, False,
                            m12=True, gic_fixture=None if timer else fixture(missing)) as cpu:
         mmu.exercise(cpu, symbols, switch, m12_image.SIZE, m12=True)
@@ -54,13 +54,13 @@ def probe(kernel, loader, nm, qemu, missing=False, *, m14=False, m15=False):
                     cpu.read(symbols["_umi26_irq_count"], 8) == bytes(8), "unexpected IRQ activity")
         a = struct.unpack("<8Q", cpu.read(sample, 64))
         if timer:
-            magic = 0x2149523531494d55 if m15 else 0x2149523431494d55
+            magic = 0x2143533631494d55 if m16 else 0x2149523531494d55 if m15 else 0x2149523431494d55
             if m15:
                 mmu.require(cpu.read(symbols["_umi26_m15_pulses"], 768) == bytes(768),
                             "unexpected heartbeat activity")
             mmu.require(a == (magic, 22, 0, 0, 0, 0, 1, 0),
                         f"expected unavailable GIC and unchanged timer, got {a}")
-            print(f"PASS M{15 if m15 else 14}: UMI layout, no GIC, status 22, stopped before SMC", flush=True)
+            print(f"PASS M{16 if m16 else 15 if m15 else 14}: UMI layout, no GIC, status 22, stopped before SMC", flush=True)
             return
         target = (2**64 - 1,) * 3 if missing else (0x70000000010, 0xe0000, 0)
         mmu.require(a[:2] == (0x2144523331494d55, 0x12) and a[2:5] == target and
@@ -75,8 +75,9 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--m16", action="store_true", help="verify early scheduler stop without GIC")
     mode.add_argument("--m15", action="store_true", help="verify zero pulses on missing GIC")
     mode.add_argument("--m14", action="store_true", help="require safe exit on missing GIC")
     opts = parser.parse_args()
-    for absent in ((False,) if opts.m14 or opts.m15 else (False, True)):
-        probe(opts.kernel, opts.loader, opts.nm, opts.qemu, absent, m14=opts.m14, m15=opts.m15)
+    for absent in ((False,) if opts.m14 or opts.m15 or opts.m16 else (False, True)):
+        probe(opts.kernel, opts.loader, opts.nm, opts.qemu, absent, m14=opts.m14, m15=opts.m15, m16=opts.m16)

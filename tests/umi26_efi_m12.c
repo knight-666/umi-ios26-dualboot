@@ -26,9 +26,13 @@ static efi_status umi26_seed(efi_boot_services *bs, uint8_t *p)
 #if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD)
 static int observed_start, injected;
 #endif
+#ifdef UMI26_M16
+static uint64_t observed_m16[8];
+static int scheduler_started;
+#endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
-#if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD)
+#if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD) || defined(M16_LATE_CALL)
     if (op == 0xc4000003) {
         volatile uint64_t *mode = (volatile uint64_t *)M12_SAMPLE + 7;
 #ifdef M15_MASK_THIRD
@@ -74,6 +78,13 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
 #endif
     }
 #endif
+#ifdef UMI26_M16
+    if (op == 0xc4000003 && !x0) scheduler_started = 1;
+    if (op == 0xc4000004 && scheduler_started && x0 == 1 && !observed_m16[0]) {
+        volatile uint64_t *sample = (volatile uint64_t *)M12_SAMPLE;
+        for (unsigned i = 0; i < 8; ++i) observed_m16[i] = sample[i];
+    }
+#endif
     return (int64_t)x0;
 }
 #include "umi26_m12.h"
@@ -93,7 +104,23 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, 1))
         umi26_memory_result = 15;
 #endif
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+    if ((umi26_memory_result == 0 || umi26_memory_result == 26) &&
+        (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))
+        umi26_memory_result = 15;
+    char16 line[] = L"UMI26-M16=00-0-0\r\n";
+    line[15] += m16_count;
+    const char16 hex[] = L"0123456789ABCDEF";
+    char16 detail[] = L"SCHED 00 00000000 00000000 00000000 00\r\n";
+    const unsigned widths[] = {2, 8, 8, 8, 2}, fields[] = {2, 3, 4, 5, 7};
+    unsigned offset = 6;
+    for (unsigned j = 0; j < 5; ++j) {
+        for (unsigned k = widths[j]; k; --k)
+            detail[offset++] = hex[(observed_m16[fields[j]] >> (4 * (k - 1))) & 15];
+        ++offset;
+    }
+    st->con_out->output_string(st->con_out, detail);
+#elif defined(UMI26_M15)
 #ifdef M15_CORRUPT_RECORD
     if (!injected) umi26_memory_result = 15;
 #endif

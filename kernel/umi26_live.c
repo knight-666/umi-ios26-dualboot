@@ -45,7 +45,9 @@ struct umi26_channel umi26_live __attribute__((aligned(64), used)) = {
              "UMI: RNG ready \n",
 };
 
+#ifndef UMI26_M16
 static thread_call_t pulse_call;
+#endif
 
 void
 umi26_progress(unsigned stage)
@@ -58,9 +60,11 @@ umi26_progress(unsigned stage)
     publish_line(&umi26_live.beat);
 }
 
-#if defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15)
+#if defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
 int
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+umi26_m16_ready(void)
+#elif defined(UMI26_M15)
 umi26_m15_ready(void)
 #elif defined(UMI26_M14)
 umi26_m14_ready(void)
@@ -74,6 +78,7 @@ umi26_m12_ready(void)
 }
 #endif
 
+#ifndef UMI26_M16
 static void
 schedule_pulse(void)
 {
@@ -94,6 +99,7 @@ pulse(thread_call_param_t arg, thread_call_param_t unused)
     schedule_pulse();
 }
 
+#endif
 static void
 start_pulse(void)
 {
@@ -107,10 +113,13 @@ start_pulse(void)
         __builtin_trap();
 #endif
     umi26_progress(6);
+    /* M16 queues its own request after interrupts are enabled. */
+#ifndef UMI26_M16
     pulse_call = thread_call_allocate(pulse, NULL);
     if (pulse_call == NULL)
         __builtin_trap();
     schedule_pulse();
+#endif
     /* Two extra lines in the existing log. Never advance the heartbeat
      * for a registration snapshot. Publish the new length last. */
     umi26_trust_sample(umi26_live.lines + 96);

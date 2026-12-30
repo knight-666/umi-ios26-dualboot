@@ -14,12 +14,31 @@ else:
     from m12_image import stage
 
 
-def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False):
+def scheduler_record(output, expected):
+    records = re.findall(rb"SCHED ([^\r\n]*)\r", output)
+    if len(records) != 1 or not re.fullmatch(rb"[0-9A-F]{2}( [0-9A-F]{8}){3} [0-9A-F]{2}", records[0]):
+        raise ValueError("invalid QEMU scheduler record")
+    values = tuple(int(field, 16) for field in records[0].split())
+    flags, interrupts, ticks, timers, entries = values
+    if expected in (b"00-6-1", b"26-6-0"):
+        if not interrupts or timers != interrupts:
+            raise ValueError("inconsistent scheduler interrupt counts")
+        if expected == b"00-6-1":
+            if flags != 255 or entries != 1 or not 960000 <= ticks < 19200000:
+                raise ValueError("incomplete worker wakeup")
+        elif flags != 143 or entries or ticks:
+            raise ValueError("did not observe the queued worker timing out")
+    elif any(values):
+        raise ValueError("worker data before CPU start")
+    return values
+
+
+def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False, m16=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15)
+        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16)
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -42,10 +61,17 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                      ("6G", 0xa1000000, b"25-5-2"), ("6G", 0xa1000000, b"25-5-5"),
                      ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
                      ("6G", 0xa1000000, b"20-0-0")]
-        profile = b"M15" if m15 else b"M14" if m14 else b"M13" if m13 else b"M12"
+        if m16:
+            compiler.append("-DUMI26_M16")
+            cases = [("6G", 0xa1000000, b"00-6-1"), ("6G", 0xa1000000, b"26-6-0"),
+                     ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
+                     ("6G", 0xa1000000, b"20-0-0")]
+        profile = b"M16" if m16 else b"M15" if m15 else b"M14" if m14 else b"M13" if m13 else b"M12"
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected.startswith(b"20-0") else []
+            if expected == b"26-6-0":
+                flags.append("-DM16_LATE_CALL")
             if expected == b"23-5-2":
                 flags.append("-DM15_MASK_THIRD")
             if expected == b"25-5-2":
@@ -78,6 +104,9 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                 flags = int(frames[0][-2:], 16)
                 if (expected == b"00-4" and flags & 0x11 == 0x11) or (expected != b"00-4" and not flags):
                     expected += frames[0][-3:]
+            if m16:
+                print("flags, IRQ delta, ticks, XNU timer delta, worker entries:",
+                      *scheduler_record(run.stdout, expected), flush=True)
             if frames != [expected] or (m13 and len(expected) != 7):
                 raise ValueError(f"unexpected {profile} results: {frames}, expected {expected}")
             print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, {profile.decode()} {expected.decode()}", flush=True)
@@ -92,8 +121,9 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--m16", action="store_true", help="XNU delayed worker and scheduler return")
     mode.add_argument("--m15", action="store_true", help="five IRQs with per-pulse acknowledgement")
     mode.add_argument("--m14", action="store_true", help="paired XNU one-shot IRQ test")
     mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15)
+    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15, opts.m16)

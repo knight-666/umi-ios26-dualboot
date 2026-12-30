@@ -11,6 +11,9 @@
 #if defined(UMI26_M15) && (!defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14))
 #error "M15 requires its own M12 stage monitor profile"
 #endif
+#if defined(UMI26_M16) && (!defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15))
+#error "M16 requires its own M12 stage monitor profile"
+#endif
 #if defined(UMI26_M12) && (!defined(UMI26_MEMORY_TEST) || !defined(UMI26_USB_REPORT) || \
     defined(UMI26_HEARTBEAT) || defined(UMI26_MMU_TEST) || defined(UMI26_HANDOFF) || \
     defined(UMI26_EXCHANGE) || defined(UMI26_CORE7) || defined(UMI26_QEMU_PROGRESS))
@@ -24,7 +27,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+    static const char reply[] = "OKAYM16-08-0-0";
+#elif defined(UMI26_M15)
     static const char reply[] = "OKAYM15-08-0-0";
 #elif defined(UMI26_M14)
     static const char reply[] = "OKAYM14-08-0-0";
@@ -49,24 +54,31 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#if defined(UMI26_M14) || defined(UMI26_M15)
+#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
     /* Invalid tuples keep the not-run response. M15 counts only the
      * verified prefix. Saturating this field could create false success. */
     unsigned status = umi26_memory_result, stage = m12_stage;
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+    unsigned count = m16_count;
+    unsigned target = 1, maximum = 1, final_stage = 6;
+    int trial_error = status == 26 && stage == 6 && !count;
+#elif defined(UMI26_M15)
     unsigned count = m15_count;
-    unsigned target = 5, maximum = 5;
-    int handshake_error = status == 25 && stage == 5;
+    unsigned target = 5, maximum = 5, final_stage = 5;
+    int trial_error = status == 25 && stage == 5;
 #else
     unsigned count = m14_count > 2 ? 2 : m14_count;
-    unsigned target = 1, maximum = 2;
-    int handshake_error = 0;
+    unsigned target = 1, maximum = 2, final_stage = 5;
+    int trial_error = 0;
 #endif
-    if (stage <= 5 && count <= maximum && (!count || stage == 5) &&
-        ((!status && stage == 5 && count == target) || handshake_error ||
+    if (stage <= final_stage && count <= maximum && (!count || stage == final_stage) &&
+        ((!status && stage == final_stage && count == target) || trial_error ||
          (!stage && ((status >= 1 && status <= 8) || (status >= 10 && status <= 20))) ||
          status == 6 || status == 7 || (status >= 14 && status <= 18) ||
-         (status == 22 && stage == 4) || (status == 23 && stage == 5) ||
+         (status == 22 && stage == 4) ||
+#ifndef UMI26_M16
+         (status == 23 && stage == 5) ||
+#endif
          (status == 24 && stage >= 4))) {
         out[8] = '0' + status / 10;
         out[9] = '0' + status % 10;

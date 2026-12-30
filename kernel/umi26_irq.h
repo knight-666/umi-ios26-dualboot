@@ -37,7 +37,7 @@ umi26_wait_clear(uintptr_t address, uint32_t mask)
     return false;
 }
 
-#if !defined(UMI26_M14) && !defined(UMI26_M15)
+#if !defined(UMI26_M14) && !defined(UMI26_M15) && !defined(UMI26_M16)
 static bool
 umi26_enable_timer(uintptr_t frame)
 {

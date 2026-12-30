@@ -101,6 +101,19 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         if paths.count(original) != 1 or any(p.name == "umi26_live.o" for p in paths):
             raise ValueError("expected the original cold boot entry")
         paths[paths.index(original)] = platform.resolve() / "start.o"
+        scheduler = platform.resolve() / "startup.o"
+        service = platform.resolve() / "IOService.o"
+        if scheduler.exists() != service.exists():
+            raise ValueError("incomplete M16 diskless scheduler profile")
+        if scheduler.exists():
+            original = build / "osfmk/RELEASE/startup.o"
+            if paths.count(original) != 1:
+                raise ValueError("expected one original startup.o")
+            paths[paths.index(original)] = scheduler
+            original = lab / "rebuilt-1/iokit/RELEASE/IOService.cpo"
+            if paths.count(original) != 1:
+                raise ValueError("expected one rebuilt IOService unit")
+            paths[paths.index(original)] = service
         for original, replacement in (
                 (board / "umi26_early.o", "umi26_early.o"),
                 (build / "bsd/RELEASE/kern_trustcache.o", "kern_trustcache.o"),

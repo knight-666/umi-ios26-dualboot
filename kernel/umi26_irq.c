@@ -3,7 +3,7 @@
 #include <arm/cpu_internal.h>
 #include <arm/machine_routines.h>
 #include <arm/rtclock.h>
-#if defined(UMI26_QEMU_VIRT) || defined(UMI26_M14) || defined(UMI26_M15)
+#if defined(UMI26_QEMU_VIRT) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
 #include <kern/processor.h>
 #include <kern/thread.h>
 #endif
@@ -97,7 +97,9 @@ static uint64_t irq_ticks(void) { return __builtin_arm_rsr64("CNTVCT_EL0"); }
 static bool split_eoi;
 extern void umi26_progress(unsigned stage);
 
-#if defined(UMI26_M14) || defined(UMI26_M15)
+#ifdef UMI26_M16
+#include "umi26_m16.h"
+#elif defined(UMI26_M14) || defined(UMI26_M15)
 #include "umi26_m14.h"
 #else
 #ifdef UMI26_QEMU_VIRT

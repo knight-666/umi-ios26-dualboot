@@ -51,11 +51,17 @@ umi26_check_early(const boot_args *a)
         !matches(chosen, "dram-size", &window, sizeof(window)))
         return UMI26_BAD_RAM;
     const Boot_Video *v = &a->Video;
+#ifdef UMI26_M16
+    _Static_assert(sizeof(Boot_Video) == 48, "unexpected video ABI");
+    static const Boot_Video no_video = {0};
+    if (memcmp(v, &no_video, sizeof(no_video))) return UMI26_BAD_DISPLAY;
+#else
     if (v->v_width != 1080 || v->v_height != 2340 || (v->v_depth & 255) != 32 ||
         v->v_baseAddr < 0x9c000000 || v->v_baseAddr >= 0x9e400000 ||
         (v->v_baseAddr & 3) || (v->v_rowBytes & 3) || v->v_rowBytes < 1080 * 4 ||
         v->v_rowBytes > (0x9e400000 - v->v_baseAddr) / 2340)
         return UMI26_BAD_DISPLAY;
+#endif
     int bootcpu = -1, cpus = -1;
     if (!PE_parse_boot_argn("bootcpu", &bootcpu, sizeof(bootcpu)) ||
         bootcpu != (int)UMI26_BOOT_CPU ||

@@ -59,7 +59,7 @@ def check_storage(cpu, symbols):
             "unexpected kernel boundary or external trust cache")
 
 
-def prepare(data, symbols, size, code, virt=False, paired=False):
+def prepare(data, symbols, size, code, virt=False, paired=False, *, headless=False):
     pc, entry = inspect(data, symbols)
     ram = bytearray(ARGS + 0x4000 - LOAD)
     offset = 32
@@ -88,7 +88,9 @@ def prepare(data, symbols, size, code, virt=False, paired=False):
     require(len(tree) <= ARGS - TREE, "tree exceeds reservation")
     ram[TREE - LOAD:TREE - LOAD + len(tree)] = tree
     struct.pack_into("<HHIQQQQ", ram, ARGS - LOAD, 2, 2, 0, BASE, PHYS, size, ARGS + 16384)
-    struct.pack_into("<6Q", ram, ARGS - LOAD + 40, 0x9c000000, 0, 4320, 1080, 2340, 32)
+    # The EFI supervisor owns the screen during scheduler trials.
+    if not headless:
+        struct.pack_into("<6Q", ram, ARGS - LOAD + 40, 0x9c000000, 0, 4320, 1080, 2340, 32)
     struct.pack_into("<QI1024s", ram, ARGS - LOAD + 96, BASE + TREE - PHYS, len(tree),
                      b"bootcpu=0 cpus=1" if virt else b"bootcpu=7 cpus=1")
     struct.pack_into("<QQ", ram, ARGS - LOAD + 0x470, 0, size)

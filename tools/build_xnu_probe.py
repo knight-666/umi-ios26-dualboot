@@ -87,7 +87,7 @@ def compile_board(tmp, src, tree, common=False):
 
 
 def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False,
-                      m12=False, m13=False, m14=False, m15=False):
+                      m12=False, m13=False, m14=False, m15=False, m16=False):
     """Compile a board component using only the selected UMI object's macros."""
     if m12 and (virt or paired or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M12 applies only to the UMI stage-four exit and progress reader")
@@ -97,12 +97,21 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         raise ValueError("M14 needs an isolated one-shot timer profile")
     if m15 and (virt or m12 or m13 or m14 or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M15 needs an isolated repeated timer profile")
+    if m16 and (virt or m12 or m13 or m14 or m15 or
+                src.name not in ("umi26_irq.c", "umi26_live.c", "umi26_early.c", "startup.c", "IOService.cpp")):
+        raise ValueError("M16 requires the scheduler diagnostic profile")
     obj = tree / "BUILD/obj"
     bsd = template in ("bsd_init", "kern_mib", "kern_trustcache")
     assembly = template == "start"
-    subsystem = "osfmk" if template in ("start", "machine_routines") else ("bsd" if bsd else "pexpert")
+    subsystem = "osfmk" if template in ("start", "machine_routines", "startup") else ("bsd" if bsd else "pexpert")
+    iokit = template == "IOService"
+    if iokit:
+        if not m16 or src.name != "IOService.cpp":
+            raise ValueError("IOService rebuild is only for diskless M16")
+        subsystem = "iokit"
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
-    record = json.loads((config / (template + ".o.json")).read_text().strip().rstrip(","))
+    metadata = template + (".cpo.json" if iokit else ".o.json")
+    record = json.loads((config / metadata).read_text().strip().rstrip(","))
     args = record["arguments"]
     macros = []
     for i, arg in enumerate(args):
@@ -120,9 +129,12 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
     parts = ["pexpert", "osfmk", "bsd", "libkern", "iokit", "libsa", "security", "san"]
     if bsd:
         parts[:5] = ["bsd", "osfmk", "libkern", "iokit", "pexpert"]
+    if iokit:
+        parts[:5] = ["iokit", "osfmk", "bsd", "libkern", "pexpert"]
+        includes.extend([tree / "iokit/Kernel", board_dir / "iig"])
     includes += [obj / "EXPORT_HDRS" / part for part in parts]
     includes += [tree / "EXTERNAL_HEADERS"]
-    if template == "machine_routines":
+    if template in ("machine_routines", "startup"):
         includes.append(tree / "osfmk/libsa")
     deps = tmp / (src.stem + ".d")
     # Upstream Clang does not recognize Apple's -Wxnu-typed-allocators pragma.
@@ -139,16 +151,23 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M14=1")
     if m15:
         macros.append("-DUMI26_M15=1")
+    if m16:
+        macros.append("-DUMI26_M16=1")
     if template == "kern_mib":
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")
     language = ["-x", "assembler-with-cpp"] if assembly else ["-std=gnu11"]
     codegen = ["-mgeneral-regs-only"]
-    if template == "kern_trustcache" and src.name == "kern_trustcache.c":
+    if (template == "kern_trustcache" and src.name == "kern_trustcache.c") or template == "startup" or iokit:
         # This is an existing BSD unit, not early boot assembly. Preserve
         # the original allocation and automatic variable initialization flags.
         codegen = ["-fno-common", "-ftrivial-auto-var-init=zero", "-fno-strict-aliasing",
                    "-fmerge-all-constants", "-fsigned-bitfields", "-momit-leaf-frame-pointer"]
+        if iokit:
+            language = ["-std=gnu++2b", "-fno-use-cxa-atexit", "-fsized-deallocation",
+                        "-fapple-kext", "-fc++-static-destructors=none"]
+            warnings = ["-Wno-unknown-warning-option", "-Wno-c99-designator",
+                        "-Wno-reorder-init-list", "-Wno-deprecated-anon-enum-enum-conversion"]
         language.extend(["-include", board_dir / "xnu_clang_compat.h"])
     subprocess.run(["clang", "--target=arm64-apple-ios26.0", *language, "-O2", "-mkernel",
                     "-march=armv8.2-a", "-ffreestanding", "-nostdinc", "-fno-builtin",

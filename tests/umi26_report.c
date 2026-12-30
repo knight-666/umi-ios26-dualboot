@@ -14,7 +14,9 @@ static unsigned umi26_memory_result;
 #ifdef UMI26_M12
 static unsigned m12_stage;
 #endif
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+static unsigned m16_count;
+#elif defined(UMI26_M15)
 static unsigned m15_count;
 #elif defined(UMI26_M14)
 static unsigned m14_count;
@@ -90,25 +92,29 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
-#if defined(UMI26_M14) || defined(UMI26_M15)
+#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
     /* Include one out-of-range value in each dimension. The host checks
      * every response, including the rejection of contradictory tuples. */
-#ifdef UMI26_M15
+#ifdef UMI26_M16
+    unsigned *counter = &m16_count;
+    const char header[] = "OKAYM16-", success[] = "00-6-1";
+    const unsigned target = 1, max_count = 2, max_status = 27, final_stage = 6;
+#elif defined(UMI26_M15)
     unsigned *counter = &m15_count;
     const char header[] = "OKAYM15-", success[] = "00-5-5";
-    const unsigned target = 5, max_count = 6, max_status = 26;
+    const unsigned target = 5, max_count = 6, max_status = 26, final_stage = 5;
 #else
     unsigned *counter = &m14_count;
     const char header[] = "OKAYM14-", success[] = "00-5-1";
-    const unsigned target = 1, max_count = 3, max_status = 25;
+    const unsigned target = 1, max_count = 3, max_status = 25, final_stage = 5;
 #endif
     for (umi26_memory_result = 0; umi26_memory_result <= max_status; ++umi26_memory_result) {
-        for (m12_stage = 0; m12_stage <= 6; ++m12_stage) {
+        for (m12_stage = 0; m12_stage <= final_stage + 1; ++m12_stage) {
             for (*counter = 0; *counter <= max_count; ++*counter) {
                 complete(USB_EP_OUT, sizeof(query) - 1, 1);
                 assert(umi26_io_state == U6_TX && last_size == 14);
                 assert(!memcmp(usb_tx_buf, header, 8));
-                int ok = !umi26_memory_result && m12_stage == 5 && *counter == target;
+                int ok = !umi26_memory_result && m12_stage == final_stage && *counter == target;
                 assert((!memcmp(usb_tx_buf + 8, success, 6)) == ok);
                 printf("umi26-report: %.*s\n", 10, (const char *)usb_tx_buf + 4);
                 complete(USB_EP_IN, 14, 1);
