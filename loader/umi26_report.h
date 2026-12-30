@@ -2,6 +2,11 @@
  * One event per tick. An outstanding transfer cannot hold up the menu timer. */
 #ifndef UMI26_REPORT_H
 #define UMI26_REPORT_H
+#if defined(UMI26_M12) && (!defined(UMI26_MEMORY_TEST) || !defined(UMI26_USB_REPORT) || \
+    defined(UMI26_HEARTBEAT) || defined(UMI26_MMU_TEST) || defined(UMI26_HANDOFF) || \
+    defined(UMI26_EXCHANGE) || defined(UMI26_CORE7) || defined(UMI26_QEMU_PROGRESS))
+#error "M12 requires its own read-only memory report profile"
+#endif
 enum umi26_io { U6_IDLE, U6_RX, U6_TX };
 static enum umi26_io umi26_io_state;
 
@@ -10,7 +15,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_HANDOFF
+#ifdef UMI26_M12
+    static const char reply[] = "OKAYM12-08-0";
+#elif defined(UMI26_HANDOFF)
     static const char reply[] = "OKAYM11-08-0";
 #elif defined(UMI26_MMU_TEST)
     static const char reply[] = "OKAYM10-08-0";
@@ -26,7 +33,14 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#ifdef UMI26_HEARTBEAT
+#ifdef UMI26_M12
+    if (umi26_memory_result <= 20 && umi26_memory_result != 9 && m12_stage <= 4 &&
+        (umi26_memory_result || m12_stage == 4)) {
+        out[sizeof(reply) - 5] = '0' + umi26_memory_result / 10;
+        out[sizeof(reply) - 4] = '0' + umi26_memory_result % 10;
+        out[sizeof(reply) - 2] = '0' + m12_stage;
+    }
+#elif defined(UMI26_HEARTBEAT)
     if (umi26_memory_result <= M9_COPY && m9_beats <= M9_BEATS) {
         out[sizeof(reply) - 5] = '0' + umi26_memory_result / 10;
         out[sizeof(reply) - 4] = '0' + umi26_memory_result % 10;

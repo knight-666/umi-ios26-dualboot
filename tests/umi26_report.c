@@ -11,6 +11,9 @@ enum { USB_EP_OUT = 1, USB_EP_IN = 129, UsbDeviceEventNoEvent = 0,
 #ifdef UMI26_MEMORY_TEST
 enum { M7_NOT_RUN = 8 };
 static unsigned umi26_memory_result;
+#ifdef UMI26_M12
+static unsigned m12_stage;
+#endif
 #ifdef UMI26_HEARTBEAT
 enum { M9_COPY = 18, M9_BEATS = 5 };
 static unsigned m9_beats;
@@ -80,7 +83,25 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
-#ifdef UMI26_HEARTBEAT
+#ifdef UMI26_M12
+    static const struct { unsigned status, stage; const char *reply; } cases[] = {
+        {8, 0, "08-0"}, {19, 0, "19-0"}, {20, 0, "20-0"}, {14, 2, "14-2"},
+        {15, 3, "15-3"}, {16, 4, "16-4"}, {0, 4, "00-4"}, {0, 3, "08-0"},
+        {0, 5, "08-0"}, {9, 0, "08-0"}, {21, 0, "08-0"}
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        umi26_memory_result = cases[i].status;
+        m12_stage = cases[i].stage;
+        complete(USB_EP_OUT, sizeof(query) - 1, 1);
+        assert(last_size == 12 && !memcmp(usb_tx_buf, "OKAYM12-", 8));
+        assert(!memcmp(usb_tx_buf + 8, cases[i].reply, 4));
+        printf("umi26-report: %.*s\n", 8, (const char *)usb_tx_buf + 4);
+        complete(USB_EP_IN, 12, 1);
+    }
+    memcpy(usb_rx_buf, "getvar:all", 10);
+    complete(USB_EP_OUT, 10, 1);
+    assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));
+#elif defined(UMI26_HEARTBEAT)
     umi26_memory_result = 0;
     m9_beats = 5;
 #ifdef UMI26_HANDOFF

@@ -58,6 +58,14 @@ umi26_progress(unsigned stage)
     publish_line(&umi26_live.beat);
 }
 
+#ifdef UMI26_M12
+int
+umi26_m12_ready(void)
+{
+    return umi26_live.beat == 4 && umi26_live.used == 64;
+}
+#endif
+
 static void
 schedule_pulse(void)
 {

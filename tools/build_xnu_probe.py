@@ -86,8 +86,10 @@ def compile_board(tmp, src, tree, common=False):
     compile_component(tmp, src, tree, board_dir, src.stem)
 
 
-def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False):
+def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, m12=False):
     """Compile a board component using only the selected UMI object's macros."""
+    if m12 and (virt or paired or src.name not in ("umi26_irq.c", "umi26_live.c")):
+        raise ValueError("M12 applies only to the UMI stage-four exit and progress reader")
     obj = tree / "BUILD/obj"
     bsd = template in ("bsd_init", "kern_mib", "kern_trustcache")
     assembly = template == "start"
@@ -122,6 +124,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_QEMU_VIRT=1")
     if paired:
         macros.append("-DUMI26_QEMU_PAIRED=1")
+    if m12:
+        macros.append("-DUMI26_M12=1")
     if template == "kern_mib":
         # Existing perflevel sysctl argument cast in the pinned XNU source.
         warnings.append("-Wno-error=void-pointer-to-int-cast")

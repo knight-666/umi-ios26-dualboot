@@ -117,10 +117,48 @@ umi26_paired_off(void)
 }
 #endif
 
+#ifdef UMI26_M12
+#if defined(UMI26_QEMU_VIRT) || defined(UMI26_QEMU_PAIRED) || UMI26_AFFINITY != 0x700
+#error "M12 requires the UMI core 7 affinity and SMC conduit"
+#endif
+extern int umi26_m12_ready(void);
+extern uint64_t cpu_ttep;
+/* Separate from the QEMU state. The value means CPU_OFF was requested.
+ * CPU 0 must also observe the final progress record and actual power state. */
+volatile uint64_t umi26_m12_state __attribute__((aligned(128)));
+__attribute__((noinline, noreturn)) void
+umi26_m12_off(void)
+{
+    __asm__ volatile("msr daifset, #15\n\tisb" ::: "memory");
+    if ((__builtin_arm_rsr64("MPIDR_EL1") & 0xff00ffffffULL) != UMI26_AFFINITY ||
+        __builtin_arm_rsr64("CurrentEL") != 4 ||
+        __builtin_arm_rsr64("CNTFRQ_EL0") != 19200000 ||
+        umi26_irq_stage || umi26_irq_count || umi26_m12_state || !umi26_m12_ready())
+        for (;;) __asm__ volatile("wfe");
+    /* Flush the remaining evidence before publishing the final marker.
+     * The two live progress lines were already cleaned by umi26_progress. */
+    __asm__ volatile("dc cvac, %0\n\tdc cvac, %1\n\tdc cvac, %2\n\tdsb sy"
+                     :: "r"(&cpu_ttep), "r"(&umi26_irq_stage), "r"(&umi26_irq_count)
+                     : "memory");
+    umi26_m12_state = UMI26_BOOT_CPU;
+    __asm__ volatile("dc cvac, %0\n\tdsb sy\n\tmov x0, #2\n\t"
+                     "movk x0, #0x8400, lsl #16\n\tmov x1, xzr\n\t"
+                     "mov x2, xzr\n\tmov x3, xzr\n\tsmc #0"
+                     :: "r"(&umi26_m12_state) : "x0", "x1", "x2", "x3", "memory");
+    /* CPU_OFF returned. Revoke the marker and park without entering the
+     * panic console or touching the interrupt controller. */
+    umi26_m12_state = 0;
+    __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(&umi26_m12_state) : "memory");
+    for (;;) __asm__ volatile("wfe");
+}
+#endif
+
 void
 pe_init_fiq(void)
 {
-#ifdef UMI26_QEMU_PAIRED
+#ifdef UMI26_M12
+    umi26_m12_off();
+#elif defined(UMI26_QEMU_PAIRED)
     umi26_paired_off();
 #endif
     uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");

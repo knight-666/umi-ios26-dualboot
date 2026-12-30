@@ -1,0 +1,57 @@
+/* Test-only firmware harness. No device drivers, network or writable disk.
+ * The fresh host sample exists only in this temporary QEMU application. */
+#include "efi.h"
+#include "m12-config.h"
+#define UMI26_M12
+#define UMI26_M12_VIRT
+#define READ_SYSREG(x) __builtin_arm_rsr64(#x)
+extern const uint8_t test_seed[];
+__asm__(".section .rdata,\"dr\"\n.globl test_seed\ntest_seed:\n.incbin \"seed.bin\"\n.text\n");
+static void umi_rng_wipe(void *p, uint64_t bytes)
+{
+    volatile uint8_t *b = p;
+    while (bytes--) *b++ = 0;
+}
+static efi_status umi26_seed(efi_boot_services *bs, uint8_t *p)
+{
+    (void)bs;
+#ifdef M12_NO_RNG
+    (void)p;
+    return EFI_ERROR_BIT | 7;
+#else
+    for (unsigned i = 0; i < 256; ++i) p[i] = test_seed[i];
+    return 0;
+#endif
+}
+static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
+{
+#ifdef M12_SIMULATE_STALLED_EXIT
+    if (op == 0xc4000003) {
+        *(volatile uint64_t *)M12_HOLD = 1;
+        __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"((uint64_t)M12_HOLD) : "memory");
+    }
+#endif
+    register uint64_t x0 __asm__("x0") = op, x1 __asm__("x1") = core;
+    register uint64_t x2 __asm__("x2") = entry, x3 __asm__("x3") = argument;
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+        :: "x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","memory");
+    return (int64_t)x0;
+}
+#include "umi26_m12.h"
+
+efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
+{
+    (void)image;
+    umi26_m12_once(st->bs);
+#ifdef M12_SIMULATE_STALLED_EXIT
+    /* A held kernel may still use the window. Releasing it is a test failure. */
+    if (m12_state() != 0 || umi26_memory_owner(st->bs, 1)) umi26_memory_result = 15;
+#endif
+    char16 line[] = L"UMI26-M12=00-0\r\n";
+    line[10] += umi26_memory_result / 10;
+    line[11] += umi26_memory_result % 10;
+    line[13] += m12_stage;
+    st->con_out->output_string(st->con_out, line);
+    st->rt->reset_system(2, 0, 0, NULL);
+    return 0;
+}

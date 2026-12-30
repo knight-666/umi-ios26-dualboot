@@ -14,7 +14,7 @@ enum umi26_memory_status {
 /* Require one unambiguous descriptor for the entire fixed window. Never
  * combine adjacent regions or fall back to memory below 4 GiB. */
 static enum umi26_memory_status
-#ifdef UMI26_HEARTBEAT
+#if defined(UMI26_HEARTBEAT) || defined(UMI26_M12)
 umi26_region_owner(efi_boot_services *bs, uint32_t owner, uint64_t base, uint64_t length)
 {
     if (base < UMI26_TRIAL_BASE || !length || length > UMI26_TRIAL_SIZE ||
@@ -42,7 +42,7 @@ umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
         uint64_t hi = lo + (d.pages << 12);
         if (lo >= end || hi <= base) continue;
         if (found || d.type != owner || (d.attribute & (1ULL << 63)) ||
-#ifdef UMI26_HEARTBEAT
+#if defined(UMI26_HEARTBEAT) || defined(UMI26_M12)
             (owner == 1 && (d.attribute & 0x4000ULL)) || /* EFI_MEMORY_XP */
 #endif
             lo > base || hi < end)
@@ -52,7 +52,7 @@ umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
     return found ? M7_OK : M7_UNAVAILABLE;
 }
 
-#ifdef UMI26_HEARTBEAT
+#if defined(UMI26_HEARTBEAT) || defined(UMI26_M12)
 static enum umi26_memory_status
 umi26_memory_owner(efi_boot_services *bs, uint32_t owner)
 {

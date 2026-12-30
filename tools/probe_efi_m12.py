@@ -1,0 +1,63 @@
+"""Run a local paired XNU from the real EFI allocation and polling path."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+if __package__:
+    from .build_loader import ROOT, pinned
+    from .m12_image import stage
+else:
+    from build_loader import ROOT, pinned
+    from m12_image import stage
+
+
+def probe(umi, firmware, kernel, qemu, nm, quick=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
+        (folder / "fat/EFI/BOOT").mkdir(parents=True)
+        stage(folder, kernel, nm, virtual=True)
+        compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
+                    "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                    "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
+                    "-c", ROOT / "tests/umi26_efi_m12.c", "-o", "m12.obj"]
+        cases = [("6G", 0xa1000000, b"00-4"), ("2G", 0xa1000000, b"02-0"),
+                 ("6G", 0x140000000, b"02-0"), ("6G", 0xa1000000, b"20-0"),
+                 ("6G", 0xa1000000, b"16-4")]
+        for size, base, expected in cases[:1] if quick else cases:
+            (folder / "seed.bin").write_bytes(os.urandom(256))
+            flags = ["-DM12_NO_RNG"] if expected == b"20-0" else []
+            if expected == b"16-4":
+                flags.append("-DM12_SIMULATE_STALLED_EXIT")
+            subprocess.run([*compiler, *flags], cwd=tmp, check=True)
+            subprocess.run(["lld-link", "/nodefaultlib", "/entry:efi_main",
+                            "/subsystem:efi_application", f"/base:{base:#x}", "/timestamp:0",
+                            "/out:fat/EFI/BOOT/BOOTAA64.EFI", "m12.obj"], cwd=tmp, check=True)
+            run = subprocess.run([qemu, "-nodefaults", "-machine", "virt,gic-version=3",
+                                  "-smp", "8,clusters=8,cores=1,threads=1",
+                                  "-cpu", "cortex-a76,cntfrq=19200000", "-accel", "tcg", "-m", size,
+                                  "-display", "none", "-nic", "none", "-monitor", "none",
+                                  "-serial", "stdio", "-bios", firmware.resolve(),
+                                  "-drive", "if=none,format=raw,file=fat:ro:fat,readonly=on,id=esp",
+                                  "-device", "virtio-blk-pci,drive=esp", "-no-reboot"],
+                                 cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 check=True, timeout=100)
+            frames = re.findall(rb"UMI26-M12=([^\r\n]*)", run.stdout)
+            if frames != [expected]:
+                raise ValueError(f"unexpected M12 results: {frames}, expected {expected}")
+            print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, M12 {expected.decode()}", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--umi", type=Path, required=True)
+    parser.add_argument("--firmware", type=Path, required=True)
+    parser.add_argument("--kernel", type=Path, required=True, help="local --paired standalone .macho")
+    parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--nm", default="llvm-nm")
+    parser.add_argument("--quick", action="store_true")
+    opts = parser.parse_args()
+    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick)

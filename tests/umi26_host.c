@@ -28,7 +28,7 @@ MATCH(topOfKernelData); MATCH(video); MATCH(machineType); MATCH(deviceTreeP);
 MATCH(deviceTreeLength); MATCH(commandLine); MATCH(bootFlags); MATCH(memSizeActual);
 _Static_assert(sizeof(struct boot_args) == sizeof(struct target_args), "ABI mismatch");
 
-static _Alignas(16) uint8_t input[256 * 1024];
+static _Alignas(16) uint8_t input[17 * 1024 * 1024];
 #undef PAYLOAD_BASE
 #define PAYLOAD_BASE ((uintptr_t)input)
 #include "payload.inc"

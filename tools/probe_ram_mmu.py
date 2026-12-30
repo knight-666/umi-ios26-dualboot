@@ -200,16 +200,23 @@ def walk(read, root, va):
     return (block & 0xfffffe000000) | (va & 0x1ffffff)
 
 
-def exercise(cpu, symbols, switch, size):
+def exercise(cpu, symbols, switch, size, *, m12=False):
     live = symbols["_umi26_live"]
     target = symbols["_arm_init"]
     stack = symbols["_intstack_top"]
-    cpu.start()
+    cpu.start(set_request=not m12)
+    if m12:
+        # M12 uses literal addresses in the real secondary entry. Observe
+        # the first Mach-O instruction directly instead of an EFI flag.
+        cpu.run_to(symbols["__start"] - BASE + PHYS)
+        require(cpu.reg(0) == ARGS and not cpu.reg("SCTLR_EL1") & 1,
+                "M12 secondary did not hand off physical boot_args")
     if "_img4_interface_register" in symbols:
         cpu.watch_registrations(symbols)
     cpu.run_to(switch)
-    require(cpu.read(EFI + 0x2c200, 8) == struct.pack("<Q", 1) and cpu.reg(20) == ARGS,
-            "EFI arrival or boot_args failed")
+    if not m12:
+        require(cpu.read(EFI + 0x2c200, 8) == struct.pack("<Q", 1), "EFI arrival failed")
+    require(cpu.reg(20) == ARGS, "boot_args failed")
     length = channel_bytes(symbols)
     check_channel(cpu.read(live - BASE + PHYS, length), live, 1)
     tcr = cpu.reg("TCR_EL1")
@@ -333,7 +340,8 @@ def probe(path, nm, qemu, size, code, virt=False, rng=False, trust=False):
     describe_run(path, size, symbols, virt, rng)
 
 
-def guest_args(qemu, size, virt, supervisor=None):
+def guest_args(qemu, size, virt, supervisor=None, *, m12=False):
+    require(not m12 or (not virt and supervisor is None), "M12 secondary requires a CPU-only guest")
     require(supervisor is None or virt, "paired test requires virt")
     machine = "virt,gic-version=3" if virt else "none"
     model = ("cortex-a76,cntfrq=19200000" if virt else
@@ -343,19 +351,19 @@ def guest_args(qemu, size, virt, supervisor=None):
             "-nodefaults", "-display", "none", "-nic", "none",
             "-device", f"loader,file=kernel,addr={LOAD:#x},force-raw=on",
             "-device", f"loader,file=entry,addr={EFI:#x},force-raw=on",
-            "-device", f"loader,addr={supervisor or EFI + 0x1240:#x},cpu-num=0"]
+            "-device", f"loader,addr={supervisor or EFI + (0x2800 if m12 else 0x1240):#x},cpu-num=0"]
     if supervisor is not None:
         args.extend(["-smp", "8,clusters=8,cores=1,threads=1"])
     return args
 
 
 @contextmanager
-def guest_session(qemu, ram, efi, size, virt, *, supervisor=None):
+def guest_session(qemu, ram, efi, size, virt, *, supervisor=None, m12=False):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "kernel").write_bytes(ram)
         (directory / "entry").write_bytes(efi)
-        args = guest_args(qemu, size, virt, supervisor)
+        args = guest_args(qemu, size, virt, supervisor, m12=m12)
         args.extend(["-S", "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu",
                      "-gdb", "chardev:cpu"])
         with subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL) as proc:
