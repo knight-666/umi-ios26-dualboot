@@ -14,12 +14,12 @@ else:
     from m12_image import stage
 
 
-def probe(umi, firmware, kernel, qemu, nm, quick=False):
+def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True)
+        stage(folder, kernel, nm, virtual=True, m13=m13)
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -27,6 +27,10 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False):
         cases = [("6G", 0xa1000000, b"00-4"), ("2G", 0xa1000000, b"02-0"),
                  ("6G", 0x140000000, b"02-0"), ("6G", 0xa1000000, b"20-0"),
                  ("6G", 0xa1000000, b"16-4")]
+        if m13:
+            compiler.append("-DUMI26_M13")
+            cases.pop()  # Only the original paired kernel has a hold flag.
+        profile = b"M13" if m13 else b"M12"
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected == b"20-0" else []
@@ -45,10 +49,14 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False):
                                   "-device", "virtio-blk-pci,drive=esp", "-no-reboot"],
                                  cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  check=True, timeout=100)
-            frames = re.findall(rb"UMI26-M12=([^\r\n]*)", run.stdout)
-            if frames != [expected]:
-                raise ValueError(f"unexpected M12 results: {frames}, expected {expected}")
-            print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, M12 {expected.decode()}", flush=True)
+            frames = re.findall(b"UMI26-" + profile + rb"=([^\r\n]*)", run.stdout)
+            if m13 and len(frames) == 1 and re.fullmatch(rb"\d\d-\d-[\dA-F]{2}", frames[0]):
+                flags = int(frames[0][-2:], 16)
+                if (expected == b"00-4" and flags & 0x11 == 0x11) or (expected != b"00-4" and not flags):
+                    expected += frames[0][-3:]
+            if frames != [expected] or (m13 and len(expected) != 7):
+                raise ValueError(f"unexpected {profile} results: {frames}, expected {expected}")
+            print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, {profile.decode()} {expected.decode()}", flush=True)
 
 
 if __name__ == "__main__":
@@ -59,5 +67,6 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick)
+    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13)

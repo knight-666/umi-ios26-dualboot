@@ -1,0 +1,68 @@
+"""CPU-only UMI handoff in QEMU. Supply fixed bytes as a read-only register
+fixture. This guest has no model of Qualcomm's interrupt delivery hardware."""
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+if __package__:
+    from . import probe_m12_umi as previous, m12_image, probe_ram_mmu as mmu
+else:
+    import probe_m12_umi as previous, m12_image, probe_ram_mmu as mmu
+
+
+def fixture(missing):
+    data = bytearray(0x160000)
+    struct.pack_into("<I", data, 0, 0x12)
+    for index in range(8):
+        affinity = index << 8
+        if missing and index == 7:
+            affinity = 0x800
+        offset = 0x60000 + index * 0x20000
+        struct.pack_into("<Q", data, offset + 8, (affinity << 32) | (16 if index == 7 else 0))
+        struct.pack_into("<I", data, offset + 0x14, 0 if index == 7 else 6)
+    return data
+
+
+def probe(kernel, loader, nm, qemu, missing=False):
+    lines = subprocess.check_output([nm, kernel], text=True).splitlines()
+    symbols = m12_image.collect_symbols(lines, False, True)
+    needed = {name for name in previous.NEEDED if not name.startswith("_umi26_m12_")}
+    for line in lines:
+        fields = line.split()
+        if len(fields) == 3 and fields[2] in needed:
+            symbols[fields[2]] = int(fields[0], 16)
+    mmu.require(needed <= symbols.keys(), "incomplete XNU symbols")
+    ram, efi, switch = mmu.prepare(kernel.read_bytes(), symbols, m12_image.SIZE, bytes(84))
+    start = symbols["__start"] - mmu.BASE + mmu.PHYS
+    efi[0x2800:0x3800] = previous.embedded_entry(loader.read_bytes(), ram, start, m13=True)
+    with mmu.guest_session(qemu, ram, efi, m12_image.SIZE, False,
+                           m12=True, gic_fixture=fixture(missing)) as cpu:
+        mmu.exercise(cpu, symbols, switch, m12_image.SIZE, m12=True)
+        sample = symbols["_umi26_m13_sample"]
+        state = symbols["_umi26_m13_state"]
+        mmu.require(cpu.read(sample, 64) == bytes(64) and cpu.read(state, 8) == bytes(8),
+                    "stale sample or CPU_OFF marker")
+        cpu.run_to(symbols["_umi26_m13_off"])
+        smc = symbols["_umi26_m13_smc"]
+        cpu.run_to(smc)
+        mmu.require(cpu.read(smc, 4) == struct.pack("<I", 0xd4000003) and
+                    [cpu.reg(i) for i in range(4)] == [0x84000002, 0, 0, 0], "wrong CPU_OFF")
+        mmu.require(cpu.read(state, 8) == struct.pack("<Q", 7), "missing exit marker")
+        mmu.require(cpu.read(symbols["_umi26_irq_stage"], 4) == bytes(4) and
+                    cpu.read(symbols["_umi26_irq_count"], 8) == bytes(8), "unexpected IRQ activity")
+        a = struct.unpack("<8Q", cpu.read(sample, 64))
+        target = (2**64 - 1,) * 3 if missing else (0x70000000010, 0xe0000, 0)
+        mmu.require(a[:2] == (0x2144523331494d55, 0x12) and a[2:5] == target and
+                    a[5] == 2**64 - 1 and a[6] <= 7 and 0 < a[7] < 19200000, f"unexpected GIC sample {a}")
+        print(f"PASS M13: UMI layout, missing={missing}, SRE skipped, stopped before SMC", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kernel", type=Path, required=True)
+    parser.add_argument("--loader", type=Path, required=True)
+    parser.add_argument("--nm", default="llvm-nm")
+    parser.add_argument("--qemu", default="qemu-system-aarch64")
+    opts = parser.parse_args()
+    for absent in (False, True):
+        probe(opts.kernel, opts.loader, opts.nm, opts.qemu, absent)

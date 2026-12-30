@@ -58,9 +58,13 @@ umi26_progress(unsigned stage)
     publish_line(&umi26_live.beat);
 }
 
-#ifdef UMI26_M12
+#if defined(UMI26_M12) || defined(UMI26_M13)
 int
+#ifdef UMI26_M13
+umi26_m13_ready(void)
+#else
 umi26_m12_ready(void)
+#endif
 {
     return umi26_live.beat == 4 && umi26_live.used == 64;
 }

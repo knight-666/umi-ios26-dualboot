@@ -2,6 +2,9 @@
  * One event per tick. An outstanding transfer cannot hold up the menu timer. */
 #ifndef UMI26_REPORT_H
 #define UMI26_REPORT_H
+#if defined(UMI26_M13) && !defined(UMI26_M12)
+#error "M13 requires the M12 stage monitor"
+#endif
 #if defined(UMI26_M12) && (!defined(UMI26_MEMORY_TEST) || !defined(UMI26_USB_REPORT) || \
     defined(UMI26_HEARTBEAT) || defined(UMI26_MMU_TEST) || defined(UMI26_HANDOFF) || \
     defined(UMI26_EXCHANGE) || defined(UMI26_CORE7) || defined(UMI26_QEMU_PROGRESS))
@@ -15,7 +18,10 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_M12
+#ifdef UMI26_M13
+    static const char reply[] = "OKAYM13-08-0-00";
+    static const char hex[] = "0123456789ABCDEF";
+#elif defined(UMI26_M12)
     static const char reply[] = "OKAYM12-08-0";
 #elif defined(UMI26_HANDOFF)
     static const char reply[] = "OKAYM11-08-0";
@@ -33,7 +39,19 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#ifdef UMI26_M12
+#ifdef UMI26_M13
+    /* The timer condition bit is defined only for an enabled timer. */
+    unsigned flags = m13_flags, status = umi26_memory_result;
+    if (status <= 21 && status != 9 && m12_stage <= 4 && (status || m12_stage == 4) &&
+        flags <= 0xff && (!(flags & 0x80) || (flags & 0x20))) {
+        if (!status && (flags & 0x11) != 0x11) status = 21;
+        out[8] = '0' + status / 10;
+        out[9] = '0' + status % 10;
+        out[11] = '0' + m12_stage;
+        out[13] = hex[flags >> 4];
+        out[14] = hex[flags & 15];
+    }
+#elif defined(UMI26_M12)
     if (umi26_memory_result <= 20 && umi26_memory_result != 9 && m12_stage <= 4 &&
         (umi26_memory_result || m12_stage == 4)) {
         out[sizeof(reply) - 5] = '0' + umi26_memory_result / 10;

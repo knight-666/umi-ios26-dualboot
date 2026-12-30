@@ -17,14 +17,83 @@
 
 static uint32_t irq_read32(uintptr_t a) { return *(volatile uint32_t *)a; }
 static uint64_t irq_read64(uintptr_t a) { return *(volatile uint64_t *)a; }
+volatile uint64_t umi26_irq_count;
+volatile uint32_t umi26_irq_stage;
+
+#ifdef UMI26_M13
+#if defined(UMI26_QEMU_VIRT) || defined(UMI26_M12) || UMI26_BOOT_CPU != 7
+#error "Only the dedicated core 7 M13 profile can sample the GIC"
+#endif
+static uint64_t m13_sre(void)
+{
+    uint64_t gic = (__builtin_arm_rsr64("ID_AA64PFR0_EL1") >> 24) & 15;
+    if (gic != 1 && gic != 3) return UINT64_MAX;
+    return __builtin_arm_rsr64("ICC_SRE_EL1");
+}
+static uint64_t m13_timer(void) { return __builtin_arm_rsr64("CNTV_CTL_EL0"); }
+static uint64_t m13_count(void)
+{
+    __asm__ volatile("isb" ::: "memory");
+    return __builtin_arm_rsr64("CNTVCT_EL0");
+}
+static void m13_publish(const volatile void *p)
+{
+    __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(p) : "memory");
+}
+#include "umi26_m13.h"
+
+extern int umi26_m13_ready(void);
+extern uint64_t cpu_ttep;
+volatile uint64_t umi26_m13_sample[8] __attribute__((aligned(128)));
+volatile uint64_t umi26_m13_state __attribute__((aligned(128)));
+#ifdef UMI26_QEMU_PAIRED
+#define M13_CALL ".globl _umi26_m13_hvc\n_umi26_m13_hvc:\n\thvc #0"
+#else
+#define M13_CALL ".globl _umi26_m13_smc\n_umi26_m13_smc:\n\tsmc #0"
+#endif
+
+/* The caller reaches us with IRQs masked. No acknowledgement, wake-up,
+ * timer setup, interrupt routing, or writes through the I/O mappings. */
+__attribute__((noinline, noreturn)) void
+umi26_m13_off(void)
+{
+    if ((__builtin_arm_rsr64("MPIDR_EL1") & 0xff00ffffffULL) != UMI26_AFFINITY ||
+        __builtin_arm_rsr64("CurrentEL") != 4 ||
+        __builtin_arm_rsr64("CNTFRQ_EL0") != 19200000 ||
+        !(__builtin_arm_rsr64("DAIF") & 128) ||
+        umi26_irq_stage || umi26_irq_count || umi26_m13_state ||
+        umi26_m13_sample[0] || !umi26_m13_ready())
+        for (;;) __asm__ volatile("wfe");
+    uintptr_t dist = ml_io_map_with_prot(UMI26_GIC_DIST, UMI26_PAGE_BYTES, VM_PROT_READ);
+    uintptr_t rd = ml_io_map_with_prot(UMI26_GIC_RD, M13_RD_BYTES, VM_PROT_READ);
+    __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+    m13_snapshot(umi26_m13_sample, dist, rd, UMI26_AFFINITY);
+    m13_publish(&cpu_ttep);
+    m13_publish(&umi26_irq_stage);
+    m13_publish(&umi26_irq_count);
+    umi26_m13_state = UMI26_BOOT_CPU;
+    m13_publish(&umi26_m13_state);
+    __asm__ volatile("mov x0, #2\n\tmovk x0, #0x8400, lsl #16\n\t"
+                     "mov x1, xzr\n\tmov x2, xzr\n\tmov x3, xzr\n\t" M13_CALL
+                     ::: "x0", "x1", "x2", "x3", "memory");
+    umi26_m13_state = 0;
+    m13_publish(&umi26_m13_state);
+    for (;;) __asm__ volatile("wfe");
+}
+
+void
+pe_init_fiq(void)
+{
+    umi26_m13_off();
+}
+#undef M13_CALL
+#else
 static void irq_write8(uintptr_t a, uint8_t v) { *(volatile uint8_t *)a = v; }
 static void irq_write32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
 static void irq_sync(void) { __asm__ volatile("dsb sy\n\tisb" ::: "memory"); }
 static uint64_t irq_ticks(void) { return __builtin_arm_rsr64("CNTVCT_EL0"); }
 #include "umi26_irq.h"
 
-volatile uint64_t umi26_irq_count;
-volatile uint32_t umi26_irq_stage;
 static bool split_eoi;
 extern void umi26_progress(unsigned stage);
 
@@ -196,3 +265,4 @@ pe_init_fiq(void)
     umi26_irq_stage = 5;
     umi26_progress(5);
 }
+#endif /* UMI26_M13 */

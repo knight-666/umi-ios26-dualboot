@@ -99,8 +99,8 @@ def virtual_timer(data):
 #endif""" + text[end:]
 
 
-def build(tree, source, out, virt=False, paired=False, m12=False):
-    if sum((virt, paired, m12)) > 1:
+def build(tree, source, out, virt=False, paired=False, m12=False, m13=False):
+    if sum((virt, paired, m12)) > 1 or (m13 and (virt or m12)):
         raise ValueError("choose one diagnostic exit profile")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
@@ -115,13 +115,14 @@ def build(tree, source, out, virt=False, paired=False, m12=False):
             (tree / "osfmk/arm64/machine_routines.c").read_bytes()))
         compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
         compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines",
-                          virt=virt, paired=paired, m12=m12)
+                          virt=virt, paired=paired, m12=m12, m13=m13)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
                               virt=virt, paired=paired)
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
-        compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board", m12=m12)
+        compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board",
+                          m12=m12, m13=m13)
         compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_trustcache")
         # Use the same typed-allocation declarations as the original Linux XNU build.
         compat = (tree.parent / "deps/hostinc/xnu_clang_compat.h").read_bytes()
@@ -150,5 +151,10 @@ if __name__ == "__main__":
     mode.add_argument("--virt-irq", action="store_true", help="QEMU virt only, never for UMI")
     mode.add_argument("--paired", action="store_true", help="QEMU CPU 0 supervising CPU 7 only")
     mode.add_argument("--m12", action="store_true", help="UMI core 7 exits after stage 4, before GIC setup")
+    parser.add_argument("--m13", action="store_true",
+                        help="read GIC and timer after stage 4, optionally with --paired")
     args = parser.parse_args()
-    build(args.tree.resolve(), args.alioth.resolve(), args.output, args.virt_irq, args.paired, args.m12)
+    if args.m13 and (args.virt_irq or args.m12):
+        parser.error("--m13 can only be combined with --paired")
+    build(args.tree.resolve(), args.alioth.resolve(), args.output,
+          args.virt_irq, args.paired, args.m12, args.m13)

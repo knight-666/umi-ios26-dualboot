@@ -16,19 +16,23 @@ FIELDS = {"__start", "_start_first_cpu", "_umi26_live", "_umi26_trust_sample",
           "_ml_enable_monitor", "_sart_bootstrap", "_umi26_check_early", "_arm_vm_init"}
 
 
-def collect_symbols(lines, virtual):
-    family = "paired" if virtual else "m12"
+def collect_symbols(lines, virtual, m13=False):
+    family = "m13" if m13 else "paired" if virtual else "m12"
     need = FIELDS | {f"_umi26_{family}_off", f"_umi26_{family}_state"}
-    if virtual:
+    if m13:
+        need.update({"_umi26_m13_ready", "_umi26_m13_sample",
+                     "_umi26_m13_hvc" if virtual else "_umi26_m13_smc"})
+    elif virtual:
         need.add("_umi26_paired_hold")
-    wrong = "_umi26_m12_" if virtual else "_umi26_paired_"
+    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13") if v != family)
+    forbidden = {"_umi26_irq_selftest", "_umi26_m13_smc" if virtual else "_umi26_m13_hvc"}
     values = {}
     for line in lines:
         parts = line.split()
         if len(parts) != 3:
             continue
         value, _, name = parts
-        if name.startswith(wrong) or name == "_umi26_irq_selftest":
+        if name.startswith(wrong) or name in forbidden:
             raise ValueError("mixed or incompatible XNU diagnostic")
         if name in need:
             if name in values:
@@ -52,13 +56,13 @@ def clear_seed(ram):
     return pos
 
 
-def stage(tmp, image, nm="llvm-nm", *, virtual=False):
+def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False):
     if image.stat().st_size > 0x4000000:
         raise ValueError("oversize kernel")
     data = image.read_bytes()
     if subprocess.check_output([nm, "-u", image]).strip():
         raise ValueError("unresolved kernel references")
-    syms = collect_symbols(subprocess.check_output([nm, image], text=True).splitlines(), virtual)
+    syms = collect_symbols(subprocess.check_output([nm, image], text=True).splitlines(), virtual, m13)
     ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual)
     if len(ram) != RAM_BYTES:
         raise ValueError("wrong XNU memory layout")
@@ -69,7 +73,7 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False):
             ("ENTRY", "__start", 4), ("LIVE", "_umi26_live", 266),
             ("TTEP", "_cpu_ttep", 8), ("IRQ", "_umi26_irq_stage", 4),
             ("COUNT", "_umi26_irq_count", 8), ("BOOT", "_bootstrap_pagetables", 32768),
-            ("OFF", "_umi26_paired_state" if virtual else "_umi26_m12_state", 8)):
+            ("OFF", "_umi26_m13_state" if m13 else "_umi26_paired_state" if virtual else "_umi26_m12_state", 8)):
         phys = syms[name] - mmu.BASE + mmu.PHYS
         if not mmu.LOAD <= phys <= mmu.TREE - width or phys % (4 if width == 4 else 8):
             raise ValueError(f"invalid symbol address for {name}")
@@ -79,7 +83,14 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False):
         offsets[key] = phys
     if len(set(offsets.values())) != len(offsets) or offsets["BOOT"] % 16384:
         raise ValueError("unexpected kernel layout")
-    if virtual:
+    if m13:
+        sample = syms["_umi26_m13_sample"] - mmu.BASE + mmu.PHYS
+        if (not mmu.LOAD <= sample <= mmu.TREE - 128 or sample % 128 or
+                any(ram[sample - mmu.LOAD:sample - mmu.LOAD + 64]) or
+                any(sample <= a < sample + 64 for a in offsets.values())):
+            raise ValueError("invalid M13 status record")
+        offsets["SAMPLE"] = sample
+    elif virtual:
         hold = syms["_umi26_paired_hold"] - mmu.BASE + mmu.PHYS
         if not mmu.LOAD <= hold <= mmu.TREE - 8 or hold % 8 or any(
                 ram[hold - mmu.LOAD:hold - mmu.LOAD + 8]):

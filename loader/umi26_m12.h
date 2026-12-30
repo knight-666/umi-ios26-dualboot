@@ -1,4 +1,4 @@
-/* M12 only. A single build-time ARM64 image is run in an exclusively
+/* M12 and M13. A single build-time ARM64 image is run in an exclusively
  * claimed 2 GiB window. No address, bytes or commands from USB. */
 #ifndef UMI26_M12_H
 #define UMI26_M12_H
@@ -32,6 +32,14 @@ _Static_assert(M12_TOP == M12_LOAD + M12_SIZE &&
     "M12 image bounds");
 
 static unsigned umi26_memory_result = M7_NOT_RUN, m12_stage;
+#if defined(UMI26_M13) != defined(M12_SAMPLE)
+#error "Mismatch between the XNU profile and its EFI supervisor"
+#endif
+#ifdef UMI26_M13
+#include "umi26_m13_check.h"
+_Static_assert(M12_IN(M12_SAMPLE, 64) && !(M12_SAMPLE & 127), "M13 record bounds");
+static unsigned m13_flags;
+#endif
 extern const uint8_t m12_blob[], m12_end[];
 extern void m12_entry(void), m12_stub_end(void);
 
@@ -121,6 +129,13 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
                           m12_read64(M12_OFF), m12_read64(M12_TTEP), M12_BOOT,
                           m12_read32(M12_IRQ), m12_read64(M12_COUNT))) return 15;
         *release = 1;
+#ifdef UMI26_M13
+        uint64_t sample[8];
+        m8_sync(M12_SAMPLE, 128, 0);
+        for (unsigned j = 0; j < 8; ++j)
+            sample[j] = ((volatile uint64_t *)M12_SAMPLE)[j];
+        if (!m13_decode(sample, M12_CORE, &m13_flags)) return 21;
+#endif
         return M7_OK;
     }
     return m12_stage == 4 ? 16 : 14;
@@ -150,6 +165,9 @@ static unsigned m12_run(efi_boot_services *bs, int *release)
         !umi26_layout_ok(UMI26_TRIAL_BASE, UMI26_TRIAL_SIZE - UMI26_LOG_BYTES,
                          M12_TOP, m12_read64(M12_ARGS + 8), m12_read64(M12_ARGS + 96),
                          m12_read32(M12_ARGS + 104))) return 19;
+#ifdef UMI26_M13
+    if (m12_read64(M12_SAMPLE)) return 19;
+#endif
     uint8_t *seed = (uint8_t *)M12_SEED;
     for (unsigned i = 0; i < 256; ++i) if (seed[i]) return 19;
     if (EFI_ERROR(umi26_seed(bs, seed))) return 20;

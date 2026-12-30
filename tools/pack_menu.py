@@ -81,7 +81,7 @@ def extract_shim(image, fd, dtb, ramdisk, payload):
 
 
 def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, exchange=False,
-         heartbeat=False, mmu=False, handoff=False, m12=False):
+         heartbeat=False, mmu=False, handoff=False, m12=False, m13=False):
     if handoff and any((core7, features, report, memory, exchange, heartbeat, mmu)):
         raise ValueError("M11 requires a separate package")
     out = OUT.with_name("umi26-ram-m7") if memory else OUT.with_name("umi26-ram-u6") if report else (
@@ -94,10 +94,10 @@ def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, 
         out = OUT.with_name("umi26-ram-m10")
     if handoff:
         out = OUT.with_name("umi26-ram-m11")
-    if m12:
-        out = OUT.with_name("umi26-ram-m12")
+    if m12 or m13:
+        out = OUT.with_name("umi26-ram-m13" if m13 else "umi26-ram-m12")
     efi = (out / "loader.efi").read_bytes()
-    verify_efi(efi, core7, features, report, memory, exchange, heartbeat, mmu, handoff, m12)
+    verify_efi(efi, core7, features, report, memory, exchange, heartbeat, mmu, handoff, m12, m13)
     (tmp / "loader.efi").write_bytes(efi)
     for path in ("xnuloader/mkpayload.py", f"{UMI_TOOLS}/mkimage.py", f"{UMI_TOOLS}/bootshim.S"):
         copy_input(umi / path, tmp / path)
@@ -129,7 +129,7 @@ def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, 
     check_pin("shim.bin", shim)
     (out / "menu.payload").write_bytes(payload)
     (out / "umi26-menu.img").write_bytes(image)
-    kind = "M12 RAM XNU to pre-GIC stop" if m12 else "RAM menu only"
+    kind = "M13 RAM XNU read-only GIC check" if m13 else "M12 RAM XNU to pre-GIC stop" if m12 else "RAM menu only"
     print(f"PASS: v1, UMI DTB, shim, UEFI, {kind}. Image sha256={hashlib.sha256(image).hexdigest()}")
 
 
@@ -143,6 +143,7 @@ def main():
     profile.add_argument("--exchange", action="store_true", help="package the M8 exchange test")
     profile.add_argument("--mmu-test", action="store_true", help="M10 CPU 7 with 16 KiB translation")
     profile.add_argument("--handoff", action="store_true", help="package the M11 high VA handoff test")
+    profile.add_argument("--m13", action="store_true", help="package the local M13 XNU experiment")
     profile.add_argument("--m12", action="store_true", help="package the local M12 XNU experiment")
     profile.add_argument("--heartbeat", action="store_true", help="package the M9 RAM execution test")
     parser.add_argument("--umi", required=True, type=Path, help="UMI checkout with original tools")
@@ -151,7 +152,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="umi26-menu-") as work:
             pack(Path(work).resolve(), args.umi, args.mu, args.core7, args.features, args.usb_report,
-                 args.memory_test, args.exchange, args.heartbeat, args.mmu_test, args.handoff, args.m12)
+                 args.memory_test, args.exchange, args.heartbeat, args.mmu_test, args.handoff, args.m12, args.m13)
     except (ValueError, OSError, zlib.error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

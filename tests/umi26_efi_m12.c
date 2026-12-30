@@ -47,7 +47,14 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     /* A held kernel may still use the window. Releasing it is a test failure. */
     if (m12_state() != 0 || umi26_memory_owner(st->bs, 1)) umi26_memory_result = 15;
 #endif
+#ifdef UMI26_M13
+    const char16 hex[] = L"0123456789ABCDEF";
+    char16 line[] = L"UMI26-M13=00-0-00\r\n";
+    line[15] = hex[(m13_flags >> 4) & 15];
+    line[16] = hex[m13_flags & 15];
+#else
     char16 line[] = L"UMI26-M12=00-0\r\n";
+#endif
     line[10] += umi26_memory_result / 10;
     line[11] += umi26_memory_result % 10;
     line[13] += m12_stage;

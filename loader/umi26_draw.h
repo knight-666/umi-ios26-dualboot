@@ -5,7 +5,11 @@
 #include "umi26_observe.h"
 #ifdef UMI26_M12
 #include "umi26_m12.h"
+#ifdef UMI26_M13
+#define UMI26_MENU_ID "ZH-M13"
+#else
 #define UMI26_MENU_ID "ZH-M12"
+#endif
 #elif defined(UMI26_HEARTBEAT)
 #include "umi26_heartbeat.h"
 #ifdef UMI26_HANDOFF

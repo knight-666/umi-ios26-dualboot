@@ -358,12 +358,16 @@ def guest_args(qemu, size, virt, supervisor=None, *, m12=False):
 
 
 @contextmanager
-def guest_session(qemu, ram, efi, size, virt, *, supervisor=None, m12=False):
+def guest_session(qemu, ram, efi, size, virt, *, supervisor=None, m12=False, gic_fixture=None):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "kernel").write_bytes(ram)
         (directory / "entry").write_bytes(efi)
         args = guest_args(qemu, size, virt, supervisor, m12=m12)
+        if gic_fixture is not None:
+            require(m12 and not virt and len(gic_fixture) == 0x160000, "unexpected UMI fixture")
+            (directory / "sample").write_bytes(gic_fixture)
+            args.extend(["-device", "loader,file=sample,addr=0x17a00000,force-raw=on"])
         args.extend(["-S", "-chardev", "socket,path=cpu.sock,server=on,wait=off,id=cpu",
                      "-gdb", "chardev:cpu"])
         with subprocess.Popen(args, cwd=tmp, stdin=subprocess.DEVNULL) as proc:
