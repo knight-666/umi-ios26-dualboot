@@ -1,4 +1,4 @@
-"""Read a U6 or M7 through M14 report and observe Android recovery. Never initiate a boot."""
+"""Read a U6 or M7 through M15 report and observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -15,6 +15,7 @@ HANDOFF = ("-s", "UMI26M11", "getvar", "umi26-report")
 M12 = ("-s", "UMI26M12", "getvar", "umi26-report")
 M13 = ("-s", "UMI26M13", "getvar", "umi26-report")
 M14 = ("-s", "UMI26M14", "getvar", "umi26-report")
+M15 = ("-s", "UMI26M15", "getvar", "umi26-report")
 HEARTBEAT = ("-s", "UMI26M09", "getvar", "umi26-report")
 MEMORY_STATUS = ("reserved, verified and released", "unusable firmware memory map",
                  "target range unavailable", "allocation failed", "unexpected allocation address",
@@ -158,29 +159,44 @@ def parse_m13(text):
     return result
 
 
-def parse_m14(text):
+def _timer_result(text, profile, target):
     lines = [line.strip() for line in text.splitlines() if "umi26-report:" in line]
-    pattern = r"(?:\(bootloader\)\s*)?umi26-report:\s*M14-(0[0-8]|1[0-9]|2[0234])-([0-5])-([0-2])"
+    pattern = rf"(?:\(bootloader\)\s*)?umi26-report:\s*{profile}-(0[0-8]|1[0-9]|2[02345])-([0-5])-([0-5])"
     match = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
     if not match:
-        raise ValueError("missing, ambiguous or invalid M14 response")
+        raise ValueError(f"missing, ambiguous or invalid {profile} response")
     status, stage, count = map(int, match.groups())
-    if ((count and stage != 5) or (status == 0 and count != 1) or
-            (status == 22 and stage != 4) or (status == 23 and stage != 5) or
-            (status == 24 and stage < 4)):
-        raise ValueError("inconsistent M14 status, stage or IRQ count")
-    result = _xnu_result("M14", status, stage)
-    result["irq_count"] = count
+    if ((profile == "M14" and (count > 2 or status == 25)) or (count and stage != 5) or
+            (status == 0 and count != target) or (status == 22 and stage != 4) or
+            (status in (23, 25) and stage != 5) or (status == 24 and stage < 4)):
+        raise ValueError(f"inconsistent {profile} status, stage or count")
+    result = _xnu_result(profile, status, stage)
     result["irq_ok"] = status == 0
-    if status == 0:
+    return result, count
+
+
+def parse_m14(text):
+    result, result_count = _timer_result(text, "M14", 1)
+    result["irq_count"] = result_count
+    if result["irq_ok"]:
         result["result"] = "XNU handled one virtual timer IRQ, CPU 7 off and pages released"
     result["scope"] = ("One-shot timer diagnostic. IRQ count 2 means at least two. "
                        "Does not establish scheduling or iOS startup.")
     return result
 
 
+def parse_m15(text):
+    result, pulse_count = _timer_result(text, "M15", 5)
+    result["pulse_count"] = pulse_count
+    if result["irq_ok"]:
+        result["result"] = "CPU 0 verified five consecutive XNU timer pulses, CPU 7 off and pages released"
+    result["scope"] = ("Count covers only consecutive pulses verified by CPU 0. "
+                       "Does not establish scheduling or iOS startup.")
+    return result
+
+
 def _xnu_result(profile, status, stage):
-    if ((status == 0 and stage != (5 if profile == "M14" else 4)) or
+    if ((status == 0 and stage != (5 if profile in ("M14", "M15") else 4)) or
             (stage and status in (1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 19, 20))):
         raise ValueError(f"inconsistent {profile} status and XNU stage")
     reasons = ("wrong platform", "core busy", "non-identity mapping", "CPU_ON rejected",
@@ -188,16 +204,18 @@ def _xnu_result(profile, status, stage):
                "affinity query failed", "memory readback failed", "invalid input or layout",
                "kernel entropy unavailable", "incomplete GIC or timer observation",
                "timer prerequisites or setup failed", "unexpected timer IRQ outcome",
-               "interrupt or timer state restoration failed")
+               "interrupt or timer state restoration failed", "pulse record or handshake failed")
     result = (f"XNU reached stage {stage}, CPU 7 off and pages released" if status == 0 else
               MEMORY_STATUS[status] if status < 9 else reasons[status - 10])
     return {"diagnostic": profile, "status": status, "stage": stage, "xnu_ok": status == 0,
             "result": result, "scope": "Early XNU progress only. Does not establish iOS startup."}
 
 
-def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14):
-    if sum((memory, exchange, heartbeat, mmu, handoff, m12, m13, m14)) > 1:
+def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15):
+    if sum((memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15)) > 1:
         raise ValueError("select one menu")
+    if m15:
+        return "M15", M15, parse_m15
     if m14:
         return "M14", M14, parse_m14
     if m13:
@@ -218,11 +236,11 @@ def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14):
 
 
 def collect(fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False,
-            handoff=False, m12=False, m13=False, m14=False):
+            handoff=False, m12=False, m13=False, m14=False, m15=False):
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be 1 to 300 seconds")
     end = time.monotonic() + timeout
-    _, command, decoder = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14)
+    _, command, decoder = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15)
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -271,14 +289,14 @@ def observe_return(adb, before, timeout=210):
 
 
 def watch(adb, fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False,
-          handoff=False, m12=False, m13=False, m14=False):
-    profile, _, _ = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14)
+          handoff=False, m12=False, m13=False, m14=False, m15=False):
+    profile, _, _ = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15)
     before = android_session(adb)
     if before is None:
         raise ValueError("start observation with one authorized, fully booted USB umi")
     print(f"Ready for {profile}. Receiver will not initiate a reboot.", flush=True)
     try:
-        result = collect(fastboot, timeout, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14)
+        result = collect(fastboot, timeout, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15)
     except (TimeoutError, ValueError):
         result = {"diagnostic": profile, "status": None}
     print("Waiting for Android. Report status:", result["status"], flush=True)
@@ -299,6 +317,7 @@ def main():
     mode.add_argument("--m12", action="store_true", help="only query the M12 early XNU diagnostic")
     mode.add_argument("--m13", action="store_true", help="only query the M13 read-only GIC and timer diagnostic")
     mode.add_argument("--m14", action="store_true", help="only query the M14 single timer IRQ diagnostic")
+    mode.add_argument("--m15", action="store_true", help="only query the M15 timer pulse diagnostic")
     mode.add_argument("--heartbeat", action="store_true", help="only query the M9 RAM program menu")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
@@ -307,10 +326,10 @@ def main():
             parser.error("timeout must be 1 to 300 seconds")
         if args.watch_android:
             result = watch(args.watch_android, args.fastboot, args.timeout, args.memory_test,
-                           args.exchange, args.heartbeat, args.mmu_test, args.handoff, args.m12, args.m13, args.m14)
+                           args.exchange, args.heartbeat, args.mmu_test, args.handoff, args.m12, args.m13, args.m14, args.m15)
         else:
             result = collect(args.fastboot, args.timeout, args.memory_test, args.exchange,
-                             args.heartbeat, args.mmu_test, args.handoff, args.m12, args.m13, args.m14)
+                             args.heartbeat, args.mmu_test, args.handoff, args.m12, args.m13, args.m14, args.m15)
         rendered = json.dumps(result, indent=2)
         print(rendered)
         if args.save:

@@ -23,15 +23,19 @@ static efi_status umi26_seed(efi_boot_services *bs, uint8_t *p)
     return 0;
 #endif
 }
-#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY)
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD)
 static int observed_start, injected;
 #endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
-#ifdef M14_MASK_TIMER
+#if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD)
     if (op == 0xc4000003) {
         volatile uint64_t *mode = (volatile uint64_t *)M12_SAMPLE + 7;
+#ifdef M15_MASK_THIRD
+        *mode = 3;
+#else
         *mode = 1;
+#endif
         __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(mode) : "memory");
     }
 #endif
@@ -45,11 +49,19 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
     register uint64_t x2 __asm__("x2") = entry, x3 __asm__("x3") = argument;
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
         :: "x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","memory");
-#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY)
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD)
     /* Exercise the production watcher with a fault only after the real
      * guest CPU transferred control to XNU and actually powered off. */
     if (op == 0xc4000003 && !x0) observed_start = 1;
     if (op == 0xc4000004 && observed_start && !injected && x0 == 1) {
+#ifdef M15_CORRUPT_RECORD
+        /* Invalidate the second vector after shutdown. Keep total count at 5. */
+        volatile uint64_t *vector = (volatile uint64_t *)(M12_PULSES + 128 + 24);
+        if (*vector != 27) return -1;
+        *vector = 0;
+        __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(vector) : "memory");
+        injected = 1;
+#else
         volatile uint64_t *sample = (volatile uint64_t *)M12_SAMPLE;
         if (*sample != 0x2144523331494d55ULL) return -1;
         injected = 1;
@@ -58,6 +70,7 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
         __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(sample) : "memory");
 #else
         return -1;
+#endif
 #endif
     }
 #endif
@@ -80,7 +93,16 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, 1))
         umi26_memory_result = 15;
 #endif
-#ifdef UMI26_M14
+#ifdef UMI26_M15
+#ifdef M15_CORRUPT_RECORD
+    if (!injected) umi26_memory_result = 15;
+#endif
+    if ((umi26_memory_result == 0 || umi26_memory_result == 23 || umi26_memory_result == 25) &&
+        (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))
+        umi26_memory_result = 15;
+    char16 line[] = L"UMI26-M15=00-0-0\r\n";
+    line[15] += m15_count;
+#elif defined(UMI26_M14)
     if ((umi26_memory_result == 0 || umi26_memory_result == 23) &&
         (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))
         umi26_memory_result = 15;

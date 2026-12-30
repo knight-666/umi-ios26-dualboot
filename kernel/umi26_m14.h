@@ -1,13 +1,25 @@
-/* A single virtual timer interrupt on CPU 7, before the scheduler starts.
+/* One (M14) or five acknowledged (M15) virtual timer interrupts on CPU 7, before the scheduler starts.
  * No writes to the shared distributor. Only QEMU owns its GICR sleep state. */
 #if defined(UMI26_QEMU_VIRT) || defined(UMI26_M12) || defined(UMI26_M13) || UMI26_BOOT_CPU != 7
 #error "M14 requires the dedicated CPU 7 profile"
 #endif
+#if defined(UMI26_M15) && defined(UMI26_M14)
+#error "Choose one CPU 7 timer profile"
+#endif
+#ifdef UMI26_M15
+#define TIMER_SYMBOL(name) umi26_m15_##name
+#define TIMER_PREFIX "_umi26_m15_"
+#define TIMER_MAGIC 0x2149523531494d55ULL
+#else
+#define TIMER_SYMBOL(name) umi26_m14_##name
+#define TIMER_PREFIX "_umi26_m14_"
+#define TIMER_MAGIC 0x2149523431494d55ULL
+#endif
 #include "umi26_m14_gic.h"
-extern int umi26_m14_ready(void);
+extern int TIMER_SYMBOL(ready)(void);
 extern uint64_t cpu_ttep;
-volatile uint64_t umi26_m14_state __attribute__((aligned(128)));
-volatile uint64_t umi26_m14_sample[8] __attribute__((aligned(128)));
+volatile uint64_t TIMER_SYMBOL(state) __attribute__((aligned(128)));
+volatile uint64_t TIMER_SYMBOL(sample)[8] __attribute__((aligned(128)));
 static uint8_t m14_stack[32768] __attribute__((aligned(16384)));
 static volatile uint64_t m14_start, m14_vector, m14_ctl, m14_latency, m14_calls;
 #define M14_TICKS 192000ULL
@@ -20,10 +32,17 @@ static void m14_flush(const volatile void *address)
     __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(address) : "memory");
 }
 
+#ifdef UMI26_M15
+#include "umi26_m15.h"
+#define TIMER_EXPECTED m15_expected
+#else
+#define TIMER_EXPECTED 1u
+#endif
+
 /* Close the CPU priority gate before exception return, even for an
  * unexpected interrupt. Count only a completed XNU timer callback and EOI. */
 static void
-umi26_m14_irq(void *target, void *ref, void *nub, int source)
+TIMER_SYMBOL(irq)(void *target, void *ref, void *nub, int source)
 {
     (void)target; (void)ref; (void)nub; (void)source;
     uint64_t ack = M14_R(ICC_IAR1_EL1);
@@ -37,7 +56,7 @@ umi26_m14_irq(void *target, void *ref, void *nub, int source)
     M14_W(CNTV_CTL_EL0, 2);
     irq_sync();
     if (id >= 1020 && id <= 1023) return;
-    bool valid = id == UMI26_VTIMER && m14_calls == 1 && m14_ctl == 5 &&
+    bool valid = id == UMI26_VTIMER && m14_calls == TIMER_EXPECTED && m14_ctl == 5 &&
                  m14_latency >= M14_TICKS && m14_latency < M14_LIMIT &&
                  getCpuDatap()->cpu_int_state != NULL;
     if (valid) {
@@ -74,10 +93,14 @@ m14_run(void)
         cdp->cpu_int_state || M14_R(ICC_IGRPEN1_EL1)) return 22;
 #ifdef UMI26_QEMU_PAIRED
     if (M14_R(ICC_IGRPEN0_EL1)) return 22;
+#endif
+#ifndef UMI26_M15
+#ifdef UMI26_QEMU_PAIRED
     /* Test harness can withhold delivery, never synthesize an interrupt. */
-    bool masked = umi26_m14_sample[7] == 1;
+    bool masked = TIMER_SYMBOL(sample)[7] == 1;
 #else
     const bool masked = false;
+#endif
 #endif
     uint64_t old_pmr = M14_R(ICC_PMR_EL1), old_ctl = M14_R(CNTV_CTL_EL0) & 3;
     uint64_t old_deadline = M14_R(CNTV_CVAL_EL0);
@@ -91,7 +114,7 @@ m14_run(void)
     cdp->istackptr = m14_stack + sizeof(m14_stack);
     cdp->intstack_top = (vm_offset_t)cdp->istackptr;
     cpu->active_thread = boot;
-    ml_install_interrupt_handler(NULL, 0, NULL, umi26_m14_irq, NULL);
+    ml_install_interrupt_handler(NULL, 0, NULL, TIMER_SYMBOL(irq), NULL);
     M14_W(ICC_PMR_EL1, 0xb0);
     M14_W(ICC_IGRPEN1_EL1, 1);
     irq_sync();
@@ -99,6 +122,9 @@ m14_run(void)
         (M14_R(ICC_HPPIR1_EL1) & 0xffffff) == 1023) {
         umi26_irq_stage = 5;
         umi26_progress(5);
+#ifdef UMI26_M15
+        status = m15_series(cdp, frame, before);
+#else
         m14_start = irq_ticks();
         M14_W(CNTV_CVAL_EL0, m14_start + M14_TICKS);
         M14_W(CNTV_CTL_EL0, masked ? 3 : 1);
@@ -109,11 +135,12 @@ m14_run(void)
         __asm__ volatile("msr DAIFSet, #2\n\tisb" ::: "memory");
         status = m14_calls == 1 && umi26_irq_count == 1 &&
                  cdp->cpu_stat.timer_cnt == before + 1 ? 0 : 23;
+#endif
     }
     M14_W(CNTV_CTL_EL0, 2);
     M14_W(ICC_IGRPEN1_EL1, 0);
     irq_sync();
-    umi26_m14_sample[5] = cdp->cpu_stat.timer_cnt - before;
+    TIMER_SYMBOL(sample)[5] = cdp->cpu_stat.timer_cnt - before;
     ml_install_interrupt_handler(NULL, 0, NULL, NULL, NULL);
     cpu->active_thread = NULL;
     cdp->istackptr = sp;
@@ -134,21 +161,21 @@ m14_run(void)
 }
 
 #ifdef UMI26_QEMU_PAIRED
-#define M14_CALL ".globl _umi26_m14_hvc\n_umi26_m14_hvc:\n\thvc #0"
+#define M14_CALL ".globl " TIMER_PREFIX "hvc\n" TIMER_PREFIX "hvc:\n\thvc #0"
 #else
-#define M14_CALL ".globl _umi26_m14_smc\n_umi26_m14_smc:\n\tsmc #0"
+#define M14_CALL ".globl " TIMER_PREFIX "smc\n" TIMER_PREFIX "smc:\n\tsmc #0"
 #endif
 __attribute__((noinline, noreturn)) void
-umi26_m14_off(void)
+TIMER_SYMBOL(off)(void)
 {
     if ((M14_R(MPIDR_EL1) & 0xff00ffffffULL) != UMI26_AFFINITY ||
         M14_R(CurrentEL) != 4 || M14_R(CNTFRQ_EL0) != 19200000 ||
         !(M14_R(DAIF) & 128) || umi26_irq_stage || umi26_irq_count ||
-        umi26_m14_state || umi26_m14_sample[0] || !umi26_m14_ready())
+        TIMER_SYMBOL(state) || TIMER_SYMBOL(sample)[0] || !TIMER_SYMBOL(ready)())
         for (;;) __asm__ volatile("wfe");
     unsigned status = m14_run();
     __asm__ volatile("msr DAIFSet, #15\n\tisb" ::: "memory");
-    volatile uint64_t *r = umi26_m14_sample;
+    volatile uint64_t *r = TIMER_SYMBOL(sample);
     r[1] = status;
     r[2] = m14_vector;
     r[3] = m14_ctl;
@@ -156,22 +183,22 @@ umi26_m14_off(void)
     r[6] = status != 24;
     r[7] = m14_calls;
     for (unsigned i = 0; i < 8; i += 2) m14_flush(r + i);
-    r[0] = 0x2149523431494d55ULL;
+    r[0] = TIMER_MAGIC;
     m14_flush(r);
     m14_flush(&cpu_ttep);
     m14_flush(&umi26_irq_count);
     m14_flush(&umi26_irq_stage);
-    umi26_m14_state = 7;
-    m14_flush(&umi26_m14_state);
+    TIMER_SYMBOL(state) = 7;
+    m14_flush(&TIMER_SYMBOL(state));
     __asm__ volatile("mov x0, #2\n\tmovk x0, #0x8400, lsl #16\n\t"
                      "mov x1, xzr\n\tmov x2, xzr\n\tmov x3, xzr\n\t" M14_CALL
                      ::: "x0", "x1", "x2", "x3", "memory");
-    umi26_m14_state = 0;
-    m14_flush(&umi26_m14_state);
+    TIMER_SYMBOL(state) = 0;
+    m14_flush(&TIMER_SYMBOL(state));
     for (;;) __asm__ volatile("wfe");
 }
 
 void pe_init_fiq(void)
 {
-    umi26_m14_off();
+    TIMER_SYMBOL(off)();
 }

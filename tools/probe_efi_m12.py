@@ -14,12 +14,12 @@ else:
     from m12_image import stage
 
 
-def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False):
+def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14)
+        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15)
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -36,10 +36,22 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False):
             cases = [("6G", 0xa1000000, b"00-5-1"), ("6G", 0xa1000000, b"23-5-0"),
                      ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
                      ("6G", 0xa1000000, b"20-0-0")]
-        profile = b"M14" if m14 else b"M13" if m13 else b"M12"
+        if m15:
+            compiler.append("-DUMI26_M15")
+            cases = [("6G", 0xa1000000, b"00-5-5"), ("6G", 0xa1000000, b"23-5-2"),
+                     ("6G", 0xa1000000, b"25-5-2"), ("6G", 0xa1000000, b"25-5-5"),
+                     ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
+                     ("6G", 0xa1000000, b"20-0-0")]
+        profile = b"M15" if m15 else b"M14" if m14 else b"M13" if m13 else b"M12"
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected.startswith(b"20-0") else []
+            if expected == b"23-5-2":
+                flags.append("-DM15_MASK_THIRD")
+            if expected == b"25-5-2":
+                flags.append("-DM15_WITHHOLD_ACK")
+            if expected == b"25-5-5":
+                flags.append("-DM15_CORRUPT_RECORD")
             if expected == b"23-5-0":
                 flags.append("-DM14_MASK_TIMER")
             if expected == b"16-4":
@@ -80,7 +92,8 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--m15", action="store_true", help="five IRQs with per-pulse acknowledgement")
     mode.add_argument("--m14", action="store_true", help="paired XNU one-shot IRQ test")
     mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
-    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14)
+    probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15)
