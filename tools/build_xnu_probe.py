@@ -86,9 +86,15 @@ def compile_board(tmp, src, tree, common=False):
     compile_component(tmp, src, tree, board_dir, src.stem)
 
 
-def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, disk_probe=False,
+def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, disk_probe=False, block_probe=False,
                       m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Compile a board component using only the selected UMI object's macros."""
+    if block_probe and not (paired and m18 and not disk_probe and
+                            (src.name, template) in (("umi26_irq.c", "machine_routines"),
+                                                     ("umi26_block.c", "memdev"))):
+        raise ValueError("block probe requires the paired M18 scheduler and BSD driver")
+    if not block_probe and (src.name == "umi26_block.c" or template == "memdev"):
+        raise ValueError("BSD disk unit requires block probe")
     if disk_probe and not (paired and m18 and src.name == "umi26_irq.c"):
         raise ValueError("disk probe is only for the paired M18 scheduler")
     if m12 and (virt or paired or src.name not in ("umi26_irq.c", "umi26_live.c")):
@@ -100,10 +106,11 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
     if m15 and (virt or m12 or m13 or m14 or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M15 needs an isolated repeated timer profile")
     if (m16 or m17 or m18) and (virt or m12 or m13 or m14 or m15 or sum((m16, m17, m18)) > 1 or
-                src.name not in ("umi26_irq.c", "umi26_live.c", "umi26_early.c", "startup.c", "IOService.cpp")):
+                src.name not in ("umi26_irq.c", "umi26_live.c", "umi26_early.c", "startup.c", "IOService.cpp",
+                                 "umi26_block.c")):
         raise ValueError("select one scheduler diagnostic profile")
     obj = tree / "BUILD/obj"
-    bsd = template in ("bsd_init", "kern_mib", "kern_trustcache")
+    bsd = template in ("bsd_init", "kern_mib", "kern_trustcache", "memdev")
     assembly = template == "start"
     subsystem = "osfmk" if template in ("start", "machine_routines", "startup") else ("bsd" if bsd else "pexpert")
     iokit = template == "IOService"
@@ -155,6 +162,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M15=1")
     if m16:
         macros.append("-DUMI26_M16=1")
+    if block_probe:
+        macros.append("-DUMI26_BLOCK_PROBE=1")
     if disk_probe:
         macros.append("-DUMI26_DISK_PROBE=1")
     if m18:

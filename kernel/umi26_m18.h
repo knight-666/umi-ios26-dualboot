@@ -2,6 +2,15 @@
  * cookie each round. Only the second worker can wake the waiting thread. */
 #ifdef UMI26_DISK_PROBE
 #include "umi26_disk_probe.h"
+#define M18_IO_TRIALS DISK_TRIALS
+#define m18_io_submit umi26_disk_read
+#define m18_io_check umi26_disk_check
+#elif defined(UMI26_BLOCK_PROBE)
+#include "umi26_block.h"
+static unsigned m18_block_trials;
+#define M18_IO_TRIALS m18_block_trials
+#define m18_io_submit umi26_block_submit
+#define m18_io_check umi26_block_check
 #endif
 #define M18_ROUNDS 600u
 #define M18_HZ 19200000ULL
@@ -21,12 +30,12 @@ umi26_m18_worker(thread_call_param_t token, thread_call_param_t cookie)
     thread_t worker = current_thread();
     bool context = worker && worker != m16_boot && current_processor()->active_thread == worker &&
         !ml_at_interrupt_context() && ml_get_interrupts_enabled();
-#ifdef UMI26_DISK_PROBE
+#if defined(UMI26_DISK_PROBE) || defined(UMI26_BLOCK_PROBE)
     /* Finish the read before publishing the first worker's cookie.
      * Both disk operations must run with interrupts enabled. */
-    if (context && i < DISK_TRIALS && lane == (i & 1) && m16_flags == 15 &&
+    if (context && i < M18_IO_TRIALS && lane == (i & 1) && m16_flags == 15 &&
         token == &m18_lane[lane] && cookie == &m18_cookies[i][lane])
-        umi26_disk_read(i);
+        m18_io_submit(i);
 #endif
     /* IRQ masking serializes these few stores on our single XNU CPU.
      * Never call the scheduler or acquire a lock in this section. */
@@ -52,8 +61,8 @@ umi26_m18_worker(thread_call_param_t token, thread_call_param_t cookie)
         }
     }
     __asm__ volatile("msr DAIFClr, #2\n\tisb" ::: "memory");
-#ifdef UMI26_DISK_PROBE
-    if (wake && i < DISK_TRIALS) umi26_disk_check(i);
+#if defined(UMI26_DISK_PROBE) || defined(UMI26_BLOCK_PROBE)
+    if (wake && i < M18_IO_TRIALS) m18_io_check(i);
 #endif
     if (wake && thread_wakeup((event_t)&m16_event) == KERN_SUCCESS) m16_flags |= 32;
 }
@@ -97,6 +106,9 @@ umi26_m18_after_spllo(void)
 #ifdef UMI26_DISK_PROBE
     if (mode != 2 && mode != 5 && mode != 6) umi26_m18_off(15);
     umi26_disk_init(mode == 5 ? 1 : mode == 6 ? 2 : 0);
+#elif defined(UMI26_BLOCK_PROBE)
+    if (mode != 2 && mode != 7) umi26_m18_off(15);
+    m18_block_trials = umi26_block_init(mode == 7);
 #endif
 #endif
     unsigned status = 0;
@@ -163,9 +175,16 @@ umi26_m18_after_spllo(void)
             break;
         }
         m18_publish(i, duration, irq, clocks, after - before);
+#ifdef UMI26_BLOCK_PROBE
+        /* Finish on the bootstrap thread only after both callbacks drained.
+         * Continue ordinary scheduler rounds to exercise the post-close path. */
+        if (i + 1 == m18_block_trials) umi26_block_finish();
+#endif
     }
 #ifdef UMI26_DISK_PROBE
     if (!status) umi26_disk_finish();
+#elif defined(UMI26_BLOCK_PROBE)
+    if (status) umi26_block_finish();
 #endif
     bool freed_a = thread_call_free(work[0]);
     bool freed_b = thread_call_free(work[1]);

@@ -23,6 +23,9 @@ enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
        HANDOFF,
 #if TRACE_DISK
        DISK_READ, DISK_CHECK,
+#elif TRACE_BLOCK
+       BLOCK_ADD, BLOCK_REMOVE, BLOCK_SUBMIT, BLOCK_STRATEGY, BLOCK_BIODONE,
+       BLOCK_DONE, BLOCK_CHECK,
 #endif
 #define TRACE_LABEL "M18-TRACE"
 #else
@@ -33,6 +36,26 @@ static struct point { const char *name; uint64_t addr; unsigned hits; } points[N
 #include "targets.h"
 };
 static unsigned active, switched, missed;
+
+#if TRACE_BLOCK
+/* Only the first worker submits. Its synchronous raw request must complete
+ * before the other worker checks it. Count-only checks miss reordering. */
+static void observe_block(size_t id)
+{
+    static size_t next = BLOCK_SUBMIT;
+    unsigned worker = points[WORK].hits;
+    if (id == BLOCK_ADD) {
+        if (points[BLOCK_SUBMIT].hits || points[BLOCK_REMOVE].hits) ++missed;
+    } else if (id == BLOCK_REMOVE) {
+        if (!points[BLOCK_CHECK].hits || next != BLOCK_SUBMIT) ++missed;
+    } else if (id >= BLOCK_SUBMIT && id <= BLOCK_CHECK) {
+        unsigned request = points[BLOCK_SUBMIT].hits;
+        if (points[BLOCK_ADD].hits != 2 || points[BLOCK_REMOVE].hits ||
+            id != next || worker != 2 * request - (id != BLOCK_CHECK)) ++missed;
+        next = id == BLOCK_CHECK ? BLOCK_SUBMIT : id + 1;
+    }
+}
+#endif
 
 static void observe(unsigned core, void *arg)
 {
@@ -59,6 +82,8 @@ static void observe(unsigned core, void *arg)
         unsigned n = points[DISK_READ].hits + points[DISK_CHECK].hits;
         if (n != points[WORK].hits || id != (n & 1 ? DISK_READ : DISK_CHECK)) ++missed;
     }
+#elif TRACE_BLOCK
+    observe_block(id);
 #endif
     if (id == EXIT) active = 0;
 }

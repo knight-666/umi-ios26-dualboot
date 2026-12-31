@@ -9,7 +9,7 @@
 enum umi26_disk_op { UMI26_DISK_READ = 1 };
 
 static int
-umi26_disk_transfer(const uint8_t *disk, uint64_t disk_size, unsigned operation,
+umi26_ramdisk_transfer(const uint8_t *disk, uint64_t disk_size, unsigned operation,
                     uint64_t first, uint64_t count, uint8_t *dst, uint64_t capacity)
 {
     if (!disk || !dst || disk_size != UMI26_DISK_BYTES || operation != UMI26_DISK_READ ||

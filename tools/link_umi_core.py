@@ -105,6 +105,11 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         service = platform.resolve() / "IOService.o"
         if scheduler.exists() != service.exists():
             raise ValueError("incomplete diskless scheduler profile")
+        block = platform.resolve() / "umi26_block.o"
+        if block.exists():
+            if not scheduler.exists() or block.is_symlink():
+                raise ValueError("BSD disk test requires a scheduler and local probe object")
+            paths.append(block)
         if scheduler.exists():
             original = build / "osfmk/RELEASE/startup.o"
             if paths.count(original) != 1:

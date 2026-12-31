@@ -88,7 +88,7 @@ umi26_disk_read(unsigned i)
         case 16: src = (uint8_t *)UINTPTR_MAX; break;
         }
     }
-    disk_run.accepted = umi26_disk_transfer(src, size, op, first, count, dst, capacity);
+    disk_run.accepted = umi26_ramdisk_transfer(src, size, op, first, count, dst, capacity);
     if (disk_run.fault == 1 && !i && disk_run.accepted) dst[0] ^= 1;
     /* Inject a false acknowledgement without ever performing a write. */
     if (disk_run.fault == 2 && op == 2) disk_run.accepted = 1;
