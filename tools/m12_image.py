@@ -11,14 +11,17 @@ else:
 
 SIZE = 0x7ff00000
 RAM_BYTES = 0x1000000
+M17_ROUNDS_BYTES = 600 * 64
 FIELDS = {"__start", "_start_first_cpu", "_umi26_live", "_umi26_trust_sample",
           "_cpu_ttep", "_bootstrap_pagetables", "_umi26_irq_stage", "_umi26_irq_count",
           "_ml_enable_monitor", "_sart_bootstrap", "_umi26_check_early", "_arm_vm_init"}
 
 
-def _family(virtual, m13, m14, m15, m16):
-    if sum((m13, m14, m15, m16)) > 1:
+def _family(virtual, m13, m14, m15, m16, m17=False):
+    if sum((m13, m14, m15, m16, m17)) > 1:
         raise ValueError("select one XNU diagnostic")
+    if m17:
+        return "m17"
     if m16:
         return "m16"
     if m15:
@@ -28,19 +31,21 @@ def _family(virtual, m13, m14, m15, m16):
     return "paired" if virtual else "m12"
 
 
-def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False):
-    family = _family(virtual, m13, m14, m15, m16)
+def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False, m17=False):
+    family = _family(virtual, m13, m14, m15, m16, m17)
     need = FIELDS | {f"_umi26_{family}_off", f"_umi26_{family}_state"}
-    if m16:
-        need.update({"_umi26_m16_after_spllo", "_umi26_m16_worker"})
+    if m16 or m17:
+        need.update({f"_umi26_{family}_after_spllo", f"_umi26_{family}_worker"})
+    if m17:
+        need.add("_umi26_m17_rounds")
     if m15:
         need.add("_umi26_m15_pulses")
-    if m13 or m14 or m15 or m16:
+    if m13 or m14 or m15 or m16 or m17:
         need.update({f"_umi26_{family}_ready", f"_umi26_{family}_sample",
                      f"_umi26_{family}_hvc" if virtual else f"_umi26_{family}_smc"})
     elif virtual:
         need.add("_umi26_paired_hold")
-    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13", "m14", "m15", "m16") if v != family)
+    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13", "m14", "m15", "m16", "m17") if v != family)
     forbidden = {"_umi26_irq_selftest", f"_umi26_{family}_smc" if virtual else f"_umi26_{family}_hvc"}
     values = {}
     for line in lines:
@@ -72,19 +77,20 @@ def clear_seed(ram):
     return pos
 
 
-def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=False, m16=False):
-    family = _family(virtual, m13, m14, m15, m16)
+def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=False, m16=False, m17=False):
+    family = _family(virtual, m13, m14, m15, m16, m17)
     if image.stat().st_size > 0x4000000:
         raise ValueError("oversize kernel")
     data = image.read_bytes()
     if subprocess.check_output([nm, "-u", image]).strip():
         raise ValueError("unresolved kernel references")
-    syms = collect_symbols(subprocess.check_output([nm, image], text=True).splitlines(), virtual, m13, m14, m15, m16)
-    ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual, headless=m16)
+    lines = subprocess.check_output([nm, image], text=True).splitlines()
+    syms = collect_symbols(lines, virtual, m13, m14, m15, m16, m17)
+    ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual, headless=m16 or m17)
     if len(ram) != RAM_BYTES:
         raise ValueError("wrong XNU memory layout")
-    if m16 and any(ram[mmu.ARGS - mmu.LOAD + 40:mmu.ARGS - mmu.LOAD + 88]):
-        raise ValueError("M16 must not have a framebuffer")
+    if (m16 or m17) and any(ram[mmu.ARGS - mmu.LOAD + 40:mmu.ARGS - mmu.LOAD + 88]):
+        raise ValueError(f"{family.upper()} must not have a framebuffer")
     # Remove the QEMU fixture seed. Only obtain a fresh one at runtime on umi.
     seed = clear_seed(ram)
     offsets = {}
@@ -104,27 +110,27 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=
         spans.append((phys, phys + width))
     if len(set(offsets.values())) != len(offsets) or offsets["BOOT"] % 16384:
         raise ValueError("unexpected kernel layout")
-    if m15 or m16:
+    if m15 or m16 or m17:
         for index, (start, end) in enumerate(spans):
             if any(lo < end and start < hi for lo, hi in spans[:index]):
                 raise ValueError(f"overlapping {family.upper()} kernel fields")
-    if m13 or m14 or m15 or m16:
+    if m13 or m14 or m15 or m16 or m17:
         sample = syms[f"_umi26_{family}_sample"] - mmu.BASE + mmu.PHYS
         if (not mmu.LOAD <= sample <= mmu.TREE - 128 or sample % 128 or
                 any(ram[sample - mmu.LOAD:sample - mmu.LOAD + 64]) or
                 any(lo < sample + 64 and sample < hi for lo, hi in spans)):
             raise ValueError(f"invalid {family.upper()} status record")
         offsets["SAMPLE"] = sample
-        if m15:
+        if m15 or m17:
             spans.append((sample, sample + 64))
-            pulses = syms["_umi26_m15_pulses"] - mmu.BASE + mmu.PHYS
-            width = 6 * 128
-            start = pulses - mmu.LOAD
-            if (not mmu.LOAD <= pulses <= mmu.TREE - width or pulses % 128 or
+            key, width = ("ROUNDS", M17_ROUNDS_BYTES) if m17 else ("PULSES", 6 * 128)
+            array = syms[f"_umi26_{family}_{key.lower()}"] - mmu.BASE + mmu.PHYS
+            start = array - mmu.LOAD
+            if (not mmu.LOAD <= array <= mmu.TREE - width or array % 128 or
                     any(ram[start:start + width]) or
-                    any(lo < pulses + width and pulses < hi for lo, hi in spans)):
-                raise ValueError("invalid M15 pulse array")
-            offsets["PULSES"] = pulses
+                    any(lo < array + width and array < hi for lo, hi in spans)):
+                raise ValueError("invalid M17 round array" if m17 else "invalid M15 pulse array")
+            offsets[key] = array
     elif virtual:
         hold = syms["_umi26_paired_hold"] - mmu.BASE + mmu.PHYS
         if not mmu.LOAD <= hold <= mmu.TREE - 8 or hold % 8 or any(
@@ -137,7 +143,7 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=
     text = "".join(f"#define M12_{k} {v:#x}ULL\n" for k, v in offsets.items())
     text += f'#define M12_PC_WORD ".quad {offsets["ENTRY"]:#x}\\n"\n'
     text += f"#define M12_VIRTUAL {int(virtual)}\n"
-    text += f"#define M12_PROFILE {16 if m16 else 15 if m15 else 14 if m14 else 13 if m13 else 12}\n"
+    text += f"#define M12_PROFILE {family[1:] if family != 'paired' else 12}\n"
     (tmp / "m12-config.h").write_text(text)
     print(f"Local {'QEMU' if virtual else 'umi'} XNU {image.name}, "
           f"sha256={hashlib.sha256(data).hexdigest()}, entry={offsets['ENTRY']:#x}", flush=True)

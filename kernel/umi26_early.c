@@ -51,7 +51,7 @@ umi26_check_early(const boot_args *a)
         !matches(chosen, "dram-size", &window, sizeof(window)))
         return UMI26_BAD_RAM;
     const Boot_Video *v = &a->Video;
-#ifdef UMI26_M16
+#if defined(UMI26_M16) || defined(UMI26_M17)
     _Static_assert(sizeof(Boot_Video) == 48, "unexpected video ABI");
     static const Boot_Video no_video = {0};
     if (memcmp(v, &no_video, sizeof(no_video))) return UMI26_BAD_DISPLAY;

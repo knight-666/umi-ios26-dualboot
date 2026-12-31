@@ -104,7 +104,7 @@ def inputs(lab, build, source, board, runtime, buttons=False, touch=False, platf
         scheduler = platform.resolve() / "startup.o"
         service = platform.resolve() / "IOService.o"
         if scheduler.exists() != service.exists():
-            raise ValueError("incomplete M16 diskless scheduler profile")
+            raise ValueError("incomplete diskless scheduler profile")
         if scheduler.exists():
             original = build / "osfmk/RELEASE/startup.o"
             if paths.count(original) != 1:

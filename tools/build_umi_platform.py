@@ -111,7 +111,7 @@ def diskless_service(data):
     return text.replace(anchor, "\tif (!iomediaClass) return;\n" + anchor)
 
 
-def instrument_scheduler(data):
+def instrument_scheduler(data, *, m17=False):
     """Add three diagnostic calls in a temporary copy of the pinned local source."""
     if hashlib.sha256(data).hexdigest() != "da7e211b68215dc2ecb33d2bfafea79f878d20019975a44b90065c3b4d61d331":
         raise ValueError("unexpected UMI scheduler startup source")
@@ -125,7 +125,7 @@ def instrument_scheduler(data):
     for anchor, name, arg, before in points:
         if region.count(anchor) != 1:
             raise ValueError("ambiguous scheduler probe location")
-        label = "umi26_m16_" + name
+        label = ("umi26_m17_" if m17 else "umi26_m16_") + name
         prototype = "thread_t" if arg else "void"
         hook = f"\textern void {label}({prototype});\n\t{label}({arg});"
         region = region.replace(anchor, hook + "\n" + anchor if before else anchor + "\n" + hook)
@@ -133,8 +133,8 @@ def instrument_scheduler(data):
 
 
 def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14=False, m15=False,
-          m16=False):
-    if sum((virt, m12, m13, m14, m15, m16)) > 1 or (paired and (virt or m12)):
+          m16=False, m17=False):
+    if sum((virt, m12, m13, m14, m15, m16, m17)) > 1 or (paired and (virt or m12)):
         raise ValueError("choose one diagnostic exit profile")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
@@ -149,14 +149,15 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
             (tree / "osfmk/arm64/machine_routines.c").read_bytes()))
         compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
         compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines",
-                          virt=virt, paired=paired, m12=m12, m13=m13, m14=m14, m15=m15, m16=m16)
+                          virt=virt, paired=paired, m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
-                              virt=virt, paired=paired, m16=m16 and name == "umi26_early.c")
+                              virt=virt, paired=paired, m16=m16 and name == "umi26_early.c",
+                              m17=m17 and name == "umi26_early.c")
         (inc / "start.s").write_text(instrument((tree / "osfmk/arm64/start.s").read_bytes()))
         compile_component(tmp, inc / "start.s", tree, inc, "start")
         compile_component(tmp, ROOT / "kernel/umi26_live.c", tree, inc, "umi26_board",
-                          m12=m12, m13=m13, m14=m14, m15=m15, m16=m16)
+                          m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17)
         compile_component(tmp, ROOT / "kernel/umi26_trust.c", tree, inc, "kern_trustcache")
         # Use the same typed-allocation declarations as the original Linux XNU build.
         compat = (tree.parent / "deps/hostinc/xnu_clang_compat.h").read_bytes()
@@ -171,10 +172,10 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
                          tmp / "kern_trustcache.o")
         (inc / "kern_mib.c").write_text(mib_source((tree / "bsd/kern/kern_mib.c").read_bytes()))
         compile_component(tmp, inc / "kern_mib.c", tree, inc, "kern_mib")
-        if m16:
+        if m16 or m17:
             (inc / "startup.c").write_text(instrument_scheduler(
-                (tree / "osfmk/kern/startup.c").read_bytes()))
-            compile_component(tmp, inc / "startup.c", tree, inc, "startup", m16=True)
+                (tree / "osfmk/kern/startup.c").read_bytes(), m17=m17))
+            compile_component(tmp, inc / "startup.c", tree, inc, "startup", m16=m16, m17=m17)
             (inc / "IOService.cpp").write_text(diskless_service(
                 (tree / "iokit/Kernel/IOService.cpp").read_bytes()))
             iig = tree.parent / "rebuilt-1/DriverKit"
@@ -182,7 +183,7 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
                 raise ValueError("missing local rebuilt DriverKit headers")
             (inc / "iig").mkdir()
             shutil.copytree(iig, inc / "iig/DriverKit", ignore=shutil.ignore_patterns("*.cpp"))
-            compile_component(tmp, inc / "IOService.cpp", tree, inc, "IOService", m16=True)
+            compile_component(tmp, inc / "IOService.cpp", tree, inc, "IOService", m16=m16, m17=m17)
             base = tree.parent / "rebuilt-1/iokit/RELEASE/IOService.cpo"
             for mode in ("-gu", "-gU"):
                 def names(obj):
@@ -190,7 +191,7 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
                 if names(base) != names(tmp / "IOService.o"):
                     raise ValueError("IOService symbol dependencies changed")
         out.mkdir()
-        if m16:
+        if m16 or m17:
             shutil.copyfile(tmp / "startup.o", out / "startup.o")
             shutil.copyfile(tmp / "IOService.o", out / "IOService.o")
         for name in ("umi26_platform.o", "kern_mib.o", "kern_trustcache.o", "umi26_live.o", "start.o",
@@ -207,6 +208,8 @@ if __name__ == "__main__":
     mode.add_argument("--paired", action="store_true", help="QEMU CPU 0 supervising CPU 7 only")
     mode.add_argument("--m12", action="store_true", help="UMI core 7 exits after stage 4, before GIC setup")
     probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--m17", action="store_true",
+                       help="CPU 7 sustained worker wakeups, optionally with --paired")
     probe.add_argument("--m16", action="store_true",
                        help="CPU 7 XNU scheduler and delayed wakeup, optionally with --paired")
     probe.add_argument("--m15", action="store_true",
@@ -216,7 +219,7 @@ if __name__ == "__main__":
     probe.add_argument("--m13", action="store_true",
                         help="read GIC and timer after stage 4, optionally with --paired")
     args = parser.parse_args()
-    if (args.m13 or args.m14 or args.m15 or args.m16) and (args.virt_irq or args.m12):
-        parser.error("--m13 through --m16 can only be combined with --paired")
+    if (args.m13 or args.m14 or args.m15 or args.m16 or args.m17) and (args.virt_irq or args.m12):
+        parser.error("--m13 through --m17 can only be combined with --paired")
     build(args.tree.resolve(), args.alioth.resolve(), args.output,
-          args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16)
+          args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17)

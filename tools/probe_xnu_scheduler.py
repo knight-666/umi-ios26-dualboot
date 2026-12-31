@@ -31,7 +31,7 @@ def collect_symbols(lines):
             continue
         name = fields[-1]
         if name.startswith(("_umi26_paired_", "_umi26_m12_", "_umi26_m13_",
-                            "_umi26_m14_", "_umi26_m15_", "_umi26_m16_")):
+                            "_umi26_m14_", "_umi26_m15_", "_umi26_m16_", "_umi26_m17_")):
             raise ValueError("requires the single CPU virt IRQ kernel")
         if name in REQUIRED:
             mmu.require(name not in symbols, "duplicate symbol " + name)

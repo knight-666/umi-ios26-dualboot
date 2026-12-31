@@ -5,7 +5,9 @@
 #include "umi26_observe.h"
 #ifdef UMI26_M12
 #include "umi26_m12.h"
-#ifdef UMI26_M16
+#ifdef UMI26_M17
+#define UMI26_MENU_ID "ZH-M17"
+#elif defined(UMI26_M16)
 #define UMI26_MENU_ID "ZH-M16"
 #elif defined(UMI26_M15)
 #define UMI26_MENU_ID "ZH-M15"
@@ -188,7 +190,12 @@ umi26_paint(unsigned seconds, int returning, int ios)
         umi26_label(152, 165, &zh_ram, accent, bg);
         umi26_label(460, 165, &zh_code7, dim, bg);
         umi26_number(740, 165, umi26_memory_result, light, bg);
-#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
+#ifdef UMI26_M17
+        /* At 40 pixels per digit the three-digit count occupies x=824..943.
+         * Leave space between stage and count and before the USB dot at 958. */
+        umi26_number(802, 165, m12_stage, accent, bg);
+        umi26_number(944, 165, m17_count <= 600 ? m17_count : 10000, light, bg);
+#elif defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
         umi26_number(828, 165, m12_stage, accent, bg);
 #ifdef UMI26_M16
         umi26_number(916, 165, m16_count <= 1 ? m16_count : 10000, light, bg);

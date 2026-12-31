@@ -5,6 +5,16 @@
 #define UMI26_M12
 #define UMI26_M12_VIRT
 #define READ_SYSREG(x) __builtin_arm_rsr64(#x)
+#ifdef UMI26_M17
+/* Clang may lower the long EFI result label to a copy in freestanding builds. */
+void *memcpy(void *out, const void *in, __SIZE_TYPE__ n)
+{
+    unsigned char *p = out;
+    const unsigned char *src = in;
+    while (n--) *p++ = *src++;
+    return out;
+}
+#endif
 extern const uint8_t test_seed[];
 __asm__(".section .rdata,\"dr\"\n.globl test_seed\ntest_seed:\n.incbin \"seed.bin\"\n.text\n");
 static void umi_rng_wipe(void *p, uint64_t bytes)
@@ -23,7 +33,7 @@ static efi_status umi26_seed(efi_boot_services *bs, uint8_t *p)
     return 0;
 #endif
 }
-#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD)
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD) || defined(M17_CORRUPT)
 static int observed_start, injected;
 #endif
 #ifdef UMI26_M16
@@ -32,10 +42,12 @@ static int scheduler_started;
 #endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
-#if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD) || defined(M16_LATE_CALL)
+#if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD) || defined(M16_LATE_CALL) || defined(M17_MODE)
     if (op == 0xc4000003) {
         volatile uint64_t *mode = (volatile uint64_t *)M12_SAMPLE + 7;
-#ifdef M15_MASK_THIRD
+#ifdef M17_MODE
+        *mode = M17_MODE;
+#elif defined(M15_MASK_THIRD)
         *mode = 3;
 #else
         *mode = 1;
@@ -53,12 +65,18 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
     register uint64_t x2 __asm__("x2") = entry, x3 __asm__("x3") = argument;
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
         :: "x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","memory");
-#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD)
+#if defined(M13_LOST_SAMPLE) || defined(M13_UNKNOWN_AFFINITY) || defined(M15_CORRUPT_RECORD) || defined(M17_CORRUPT)
     /* Exercise the production watcher with a fault only after the real
      * guest CPU transferred control to XNU and actually powered off. */
     if (op == 0xc4000003 && !x0) observed_start = 1;
     if (op == 0xc4000004 && observed_start && !injected && x0 == 1) {
-#ifdef M15_CORRUPT_RECORD
+#ifdef M17_CORRUPT
+        volatile uint64_t *stamp = (volatile uint64_t *)(M12_ROUNDS + 64 + 16);
+        if (!*stamp) return -1;
+        *stamp = 0;
+        __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(stamp) : "memory");
+        injected = 1;
+#elif defined(M15_CORRUPT_RECORD)
         /* Invalidate the second vector after shutdown. Keep total count at 5. */
         volatile uint64_t *vector = (volatile uint64_t *)(M12_PULSES + 128 + 24);
         if (*vector != 27) return -1;
@@ -92,6 +110,17 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
 efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 {
     (void)image;
+#if defined(M17_SOAK) && defined(UMI26_M17)
+    /* The standard five-minute UEFI boot watchdog expires before the last
+     * 750 ms callback. Keep a bounded second guard beyond the 330 s test. */
+    if (!st->bs->set_watchdog_timer ||
+        EFI_ERROR(st->bs->set_watchdog_timer(360, 0, 0, NULL))) {
+        st->con_out->output_string(st->con_out, L"M17 WATCHDOG SETUP FAILED\r\n");
+        st->rt->reset_system(2, 0, 0, NULL);
+        return EFI_ERROR_BIT | 7;
+    }
+    st->con_out->output_string(st->con_out, L"M17 WATCHDOG 360\r\n");
+#endif
     umi26_m12_once(st->bs);
 #ifdef M12_SIMULATE_STALLED_EXIT
     /* A held kernel may still use the window. Releasing it is a test failure. */
@@ -104,7 +133,30 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     if (!injected || m12_state() != 1 || umi26_memory_owner(st->bs, 1))
         umi26_memory_result = 15;
 #endif
-#ifdef UMI26_M16
+#ifdef UMI26_M17
+#ifdef M17_CORRUPT
+    if (!injected) umi26_memory_result = 15;
+#endif
+#if defined(M17_MODE) && M17_MODE == 4
+    if (m12_state() != 0 || umi26_memory_owner(st->bs, 1))
+        umi26_memory_result = 15;
+#else
+    if (m12_state() != 1 || (umi26_memory_result != 2 &&
+        umi26_memory_owner(st->bs, EfiConventionalMemory))) umi26_memory_result = 15;
+#endif
+    char16 line[] = L"UMI26-M17=00-0-000\r\n";
+    line[15] += m17_count / 100;
+    line[16] += m17_count / 10 % 10;
+    line[17] += m17_count % 10;
+    const char16 hex[] = L"0123456789ABCDEF";
+    char16 detail[] = L"ROUNDS 0000000000000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000\r\n";
+    uint64_t fields[] = {m17_stats.end - m17_stats.first, m17_monitored,
+                         m17_stats.irq, m17_stats.switches, m17_stats.max_late};
+    for (unsigned j = 0; j < 5; ++j)
+        for (unsigned k = 0; k < 16; ++k)
+            detail[7 + 17*j + k] = hex[(fields[j] >> (4 * (15 - k))) & 15];
+    st->con_out->output_string(st->con_out, detail);
+#elif defined(UMI26_M16)
     if ((umi26_memory_result == 0 || umi26_memory_result == 26) &&
         (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))
         umi26_memory_result = 15;

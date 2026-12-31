@@ -1,0 +1,69 @@
+/* Optional host-side test instrument for QEMU 8.2, plugin ABI 1.
+ * Count executions, never merely translations. Read no guest memory.
+ * The generated table contains only addresses from the local paired build. */
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+int qemu_plugin_version = 1;
+struct qemu_info;
+struct qemu_plugin_tb;
+struct qemu_plugin_insn;
+typedef struct qemu_plugin_tb TB;
+typedef struct qemu_plugin_insn Insn;
+extern void qemu_plugin_register_vcpu_tb_trans_cb(uint64_t, void (*)(uint64_t, TB *));
+extern void qemu_plugin_register_vcpu_insn_exec_cb(Insn *, void (*)(unsigned, void *), int, void *);
+extern void qemu_plugin_register_atexit_cb(uint64_t, void (*)(uint64_t, void *), void *);
+extern size_t qemu_plugin_tb_n_insns(const TB *);
+extern Insn *qemu_plugin_tb_get_insn(const TB *, size_t);
+extern uint64_t qemu_plugin_insn_vaddr(const Insn *);
+
+enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC, NPOINTS };
+static struct point { const char *name; uint64_t addr; unsigned hits; } points[NPOINTS] = {
+#include "targets.h"
+};
+static unsigned active, switched, missed;
+
+static void observe(unsigned core, void *arg)
+{
+    if (core != 7) return;
+    struct point *p = arg;
+    size_t id = p - points;
+    if (id == BEGIN) active = 1;
+    if (active || id >= TRUST) ++p->hits;
+    if (!active) return;
+    if (id == SWITCH) switched = 1;
+    if (id == WORK) {
+        if (!switched) ++missed;
+        switched = 0;
+    }
+    if (id == EXIT) active = 0;
+}
+
+static void translate(uint64_t id, TB *tb)
+{
+    (void)id;
+    for (size_t i = 0; i < qemu_plugin_tb_n_insns(tb); ++i) {
+        Insn *ins = qemu_plugin_tb_get_insn(tb, i);
+        uint64_t pc = qemu_plugin_insn_vaddr(ins);
+        for (unsigned j = 0; j < NPOINTS; ++j)
+            if (pc == points[j].addr)
+                qemu_plugin_register_vcpu_insn_exec_cb(ins, observe, 0, &points[j]);
+    }
+}
+
+static void done(uint64_t id, void *arg)
+{
+    (void)id; (void)arg;
+    for (unsigned i = 0; i < NPOINTS; ++i)
+        fprintf(stderr, "M17-TRACE %s %u\n", points[i].name, points[i].hits);
+    fprintf(stderr, "M17-TRACE missed %u\n", missed);
+}
+
+int qemu_plugin_install(uint64_t id, const struct qemu_info *info, int argc, char **argv)
+{
+    (void)info; (void)argc; (void)argv;
+    qemu_plugin_register_vcpu_tb_trans_cb(id, translate);
+    qemu_plugin_register_atexit_cb(id, done, NULL);
+    return 0;
+}
