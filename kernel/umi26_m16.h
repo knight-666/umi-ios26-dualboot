@@ -8,10 +8,14 @@
 #include <kern/sched_prim.h>
 #include <kern/thread_call.h>
 #include "umi26_m14_gic.h"
-#if defined(UMI26_M16) == defined(UMI26_M17)
+#if (defined(UMI26_M16) + defined(UMI26_M17) + defined(UMI26_M18)) != 1
 #error "Select one scheduler profile"
 #endif
-#ifdef UMI26_M17
+#ifdef UMI26_M18
+#define SCHED_SYMBOL(name) umi26_m18_##name
+#define SCHED_MAGIC 0x2143533831494d55ULL
+#define SCHED_PREFIX "_umi26_m18_"
+#elif defined(UMI26_M17)
 #define SCHED_SYMBOL(name) umi26_m17_##name
 #define SCHED_MAGIC 0x2143533731494d55ULL
 #define SCHED_PREFIX "_umi26_m17_"
@@ -180,7 +184,9 @@ SCHED_SYMBOL(scheduled)(void)
         current_processor()->active_thread == m16_boot) m16_flags |= 2;
 }
 
-#ifdef UMI26_M17
+#ifdef UMI26_M18
+#include "umi26_m18.h"
+#elif defined(UMI26_M17)
 #include "umi26_m17.h"
 #else
 __attribute__((noinline)) void

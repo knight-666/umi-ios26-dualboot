@@ -1,0 +1,26 @@
+/* Offline prototype for a 64 KiB synthetic disk. The caller owns both
+ * mapped buffers. No device lookup, physical address input or write path. */
+#ifndef UMI26_RAMDISK_H
+#define UMI26_RAMDISK_H
+#include <stdint.h>
+#define UMI26_BLOCK_SIZE 4096u
+#define UMI26_BLOCKS 16u
+#define UMI26_DISK_BYTES (UMI26_BLOCKS * UMI26_BLOCK_SIZE)
+enum umi26_disk_op { UMI26_DISK_READ = 1 };
+
+static int
+umi26_disk_transfer(const uint8_t *disk, uint64_t disk_size, unsigned operation,
+                    uint64_t first, uint64_t count, uint8_t *dst, uint64_t capacity)
+{
+    if (!disk || !dst || disk_size != UMI26_DISK_BYTES || operation != UMI26_DISK_READ ||
+        first >= UMI26_BLOCKS || !count || count > UMI26_BLOCKS - first) return 0;
+    /* Check the entire request before copying even one byte. */
+    uintptr_t src = (uintptr_t)disk, out = (uintptr_t)dst;
+    uint64_t length = count * UMI26_BLOCK_SIZE;
+    if (capacity < length || src > UINTPTR_MAX - disk_size || out > UINTPTR_MAX - length ||
+        (out < src + disk_size && src < out + length)) return 0;
+    const uint8_t *begin = disk + first * UMI26_BLOCK_SIZE;
+    for (uint64_t i = 0; i < length; ++i) dst[i] = begin[i];
+    return 1;
+}
+#endif

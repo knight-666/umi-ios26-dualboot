@@ -87,7 +87,7 @@ def compile_board(tmp, src, tree, common=False):
 
 
 def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False,
-                      m12=False, m13=False, m14=False, m15=False, m16=False, m17=False):
+                      m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Compile a board component using only the selected UMI object's macros."""
     if m12 and (virt or paired or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M12 applies only to the UMI stage-four exit and progress reader")
@@ -97,7 +97,7 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         raise ValueError("M14 needs an isolated one-shot timer profile")
     if m15 and (virt or m12 or m13 or m14 or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M15 needs an isolated repeated timer profile")
-    if (m16 or m17) and (virt or m12 or m13 or m14 or m15 or (m16 and m17) or
+    if (m16 or m17 or m18) and (virt or m12 or m13 or m14 or m15 or sum((m16, m17, m18)) > 1 or
                 src.name not in ("umi26_irq.c", "umi26_live.c", "umi26_early.c", "startup.c", "IOService.cpp")):
         raise ValueError("select one scheduler diagnostic profile")
     obj = tree / "BUILD/obj"
@@ -106,7 +106,7 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
     subsystem = "osfmk" if template in ("start", "machine_routines", "startup") else ("bsd" if bsd else "pexpert")
     iokit = template == "IOService"
     if iokit:
-        if not (m16 or m17) or src.name != "IOService.cpp":
+        if not (m16 or m17 or m18) or src.name != "IOService.cpp":
             raise ValueError("IOService rebuild is only for diskless scheduler trials")
         subsystem = "iokit"
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
@@ -153,6 +153,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M15=1")
     if m16:
         macros.append("-DUMI26_M16=1")
+    if m18:
+        macros.append("-DUMI26_M18=1")
     if m17:
         macros.append("-DUMI26_M17=1")
     if template == "kern_mib":

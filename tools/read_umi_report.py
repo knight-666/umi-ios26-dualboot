@@ -1,4 +1,4 @@
-"""Read a U6 or M7 through M17 report and observe Android recovery. Never initiate a boot."""
+"""Read a U6 or M7 through M18 report and observe Android recovery. Never initiate a boot."""
 import argparse
 import json
 from pathlib import Path
@@ -18,6 +18,7 @@ M14 = ("-s", "UMI26M14", "getvar", "umi26-report")
 M15 = ("-s", "UMI26M15", "getvar", "umi26-report")
 M16 = ("-s", "UMI26M16", "getvar", "umi26-report")
 M17 = ("-s", "UMI26M17", "getvar", "umi26-report")
+M18 = ("-s", "UMI26M18", "getvar", "umi26-report")
 HEARTBEAT = ("-s", "UMI26M09", "getvar", "umi26-report")
 MEMORY_STATUS = ("reserved, verified and released", "unusable firmware memory map",
                  "target range unavailable", "allocation failed", "unexpected allocation address",
@@ -209,19 +210,32 @@ def _worker_result(text, profile, target, grammar):
             (status in (26, 27, 28) and stage != 6) or (status in (26, 28) and count == target)):
         raise ValueError(f"inconsistent {profile} status, stage or count")
     result = _xnu_result(profile, status, stage)
-    if profile == "M17":
+    if profile in ("M17", "M18"):
         tail = match.group(4)
         if (status == 0) != bool(tail):
-            raise ValueError("unexpected or missing M17 timing")
+            raise ValueError(f"unexpected or missing {profile} timing")
         if tail:
-            ticks, monitored, irq, switches, late = (int(x, 16) for x in tail[1:].split("-"))
+            elapsed, monitored, irq, switches, late = (int(x, 16) for x in tail[1:].split("-"))
             hz = 19200000
-            if (not 60 * hz <= ticks < 85 * hz or not ticks <= monitored < 90 * hz or
-                    irq < count or switches < count or late >= 2 * hz or late > ticks - 60 * hz):
-                raise ValueError("invalid M17 timing or scheduler totals")
-            result.update(duration_ticks=ticks, monitored_ticks=monitored, timer_irqs=irq,
-                          boot_switches=switches, max_late_ticks=late)
-    result["worker_count"] = count
+            if profile == "M18":
+                # Elapsed times are truncated to ms. Peak lateness retains tick precision.
+                # The first worker must run before the second deadline. The second
+                # must finish before 2 s and cannot exceed the run's total slack.
+                valid = (300000 <= elapsed < 325000 and elapsed <= monitored < 330000
+                         and late < min(3 * hz // 2, max(hz // 4, (elapsed - 299999) * 19200)))
+                result.update(duration_ms=elapsed, monitored_ms=monitored)
+            else:
+                valid = (60 * hz <= elapsed < 85 * hz and elapsed <= monitored < 90 * hz
+                         and late <= elapsed - 60 * hz)
+                result.update(duration_ticks=elapsed, monitored_ticks=monitored)
+            if not valid or irq < count or switches < count or late >= 2 * hz:
+                raise ValueError(f"invalid {profile} timing or scheduler totals")
+            result.update(timer_irqs=irq, boot_switches=switches, max_late_ticks=late)
+    if profile == "M18":
+        result["round_count"] = count
+        result["worker_count"] = 2 * count if status == 0 else None
+    else:
+        result["worker_count"] = count
     result["wakeup_ok"] = status == 0
     return result
 
@@ -235,9 +249,11 @@ def parse_m16(text):
     return result
 
 
+REPEATED_WORKER = r"(0[0-8]|1[0-9]|2[024678])-([0-6])-([0-9]{3})((?:-[0-9A-F]{8}){5})?"
+
+
 def parse_m17(text):
-    result = _worker_result(text, "M17", 600, r"(0[0-8]|1[0-9]|2[024678])-([0-6])-([0-9]{3})"
-                            r"((?:-[0-9A-F]{8}){5})?")
+    result = _worker_result(text, "M17", 600, REPEATED_WORKER)
     if result["wakeup_ok"]:
         result["result"] = "XNU completed 600 scheduled wakeups, CPU 7 off and pages released"
     result["scope"] = ("Bounded scheduler trial only. A full count requires status 00 for success. "
@@ -245,8 +261,17 @@ def parse_m17(text):
     return result
 
 
+def parse_m18(text):
+    result = _worker_result(text, "M18", 600, REPEATED_WORKER)
+    if result["wakeup_ok"]:
+        result["result"] = "XNU completed 600 rounds with two worker priorities, CPU 7 off and pages released"
+    result["scope"] = ("Two workers per verified round. Total worker executions are inferred only on success. "
+                       "Does not establish long-term stability or iOS startup.")
+    return result
+
+
 def _xnu_result(profile, status, stage):
-    final_stage = {"M14": 5, "M15": 5, "M16": 6, "M17": 6}.get(profile, 4)
+    final_stage = {"M14": 5, "M15": 5, "M16": 6, "M17": 6, "M18": 6}.get(profile, 4)
     if ((status == 0 and stage != final_stage) or
             (stage and status in (1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 19, 20))):
         raise ValueError(f"inconsistent {profile} status and XNU stage")
@@ -264,9 +289,11 @@ def _xnu_result(profile, status, stage):
             "result": result, "scope": "Early XNU progress only. Does not establish iOS startup."}
 
 
-def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17=False):
-    if sum((memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17)) > 1:
+def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17=False, m18=False):
+    if sum((memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17, m18)) > 1:
         raise ValueError("select one menu")
+    if m18:
+        return "M18", M18, parse_m18
     if m17:
         return "M17", M17, parse_m17
     if m16:
@@ -292,12 +319,20 @@ def _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16,
     return "U6", COMMAND, parse_report
 
 
-def collect(fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False,
-            handoff=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False):
-    if not 1 <= timeout <= 300:
-        raise ValueError("timeout must be 1 to 300 seconds")
+def _usb_timeout(timeout, m17, m18):
+    if timeout is None:
+        return 450 if m18 else 240 if m17 else 150
+    maximum = 480 if m18 else 300
+    if not 1 <= timeout <= maximum:
+        raise ValueError(f"timeout must be 1 to {maximum} seconds")
+    return timeout
+
+
+def collect(fastboot, timeout=None, memory=False, exchange=False, heartbeat=False, mmu=False,
+            handoff=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
+    timeout = _usb_timeout(timeout, m17, m18)
     end = time.monotonic() + timeout
-    _, command, decoder = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17)
+    _, command, decoder = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17, m18)
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -345,15 +380,17 @@ def observe_return(adb, before, timeout=210):
     return False
 
 
-def watch(adb, fastboot, timeout, memory=False, exchange=False, heartbeat=False, mmu=False,
-          handoff=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False):
-    profile, _, _ = _profile(memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17)
+def watch(adb, fastboot, timeout=None, memory=False, exchange=False, heartbeat=False, mmu=False,
+          handoff=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
+    modes = (memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17, m18)
+    profile, _, _ = _profile(*modes)
+    timeout = _usb_timeout(timeout, m17, m18)
     before = android_session(adb)
     if before is None:
         raise ValueError("start observation with one authorized, fully booted USB umi")
     print(f"Ready for {profile}. Receiver will not initiate a reboot.", flush=True)
     try:
-        result = collect(fastboot, timeout, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17)
+        result = collect(fastboot, timeout, *modes)
     except (TimeoutError, ValueError):
         result = {"diagnostic": profile, "status": None}
     print("Waiting for Android. Report status:", result["status"], flush=True)
@@ -364,7 +401,7 @@ def watch(adb, fastboot, timeout, memory=False, exchange=False, heartbeat=False,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fastboot", default="fastboot", help="trusted platform-tools fastboot")
-    parser.add_argument("--timeout", type=int, help="seconds to wait for USB (240 for M17, otherwise 150)")
+    parser.add_argument("--timeout", type=int, help="seconds to wait for USB (450 for M18, 240 for M17, otherwise 150)")
     parser.add_argument("--watch-android", metavar="ADB", help="observe the same umi before and after the menu")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--memory-test", action="store_true", help="only query the M7 reservation menu")
@@ -377,16 +414,14 @@ def main():
     mode.add_argument("--m15", action="store_true", help="only query the M15 timer pulse diagnostic")
     mode.add_argument("--m16", action="store_true", help="only query the M16 timed worker diagnostic")
     mode.add_argument("--m17", action="store_true", help="only query the M17 repeated wakeup diagnostic")
+    mode.add_argument("--m18", action="store_true", help="only query the M18 two-worker diagnostic")
     mode.add_argument("--heartbeat", action="store_true", help="only query the M9 RAM program menu")
     parser.add_argument("--save", action="store_true", help="save only decoded fields under local/")
     args = parser.parse_args()
-    if args.timeout is None:
-        args.timeout = 240 if args.m17 else 150
     modes = (args.memory_test, args.exchange, args.heartbeat, args.mmu_test, args.handoff,
-             args.m12, args.m13, args.m14, args.m15, args.m16, args.m17)
+             args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18)
     try:
-        if not 1 <= args.timeout <= 300:
-            parser.error("timeout must be 1 to 300 seconds")
+        args.timeout = _usb_timeout(args.timeout, args.m17, args.m18)
         if args.watch_android:
             result = watch(args.watch_android, args.fastboot, args.timeout, *modes)
         else:

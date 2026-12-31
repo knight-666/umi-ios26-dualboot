@@ -14,7 +14,12 @@ static unsigned umi26_memory_result;
 #ifdef UMI26_M12
 static unsigned m12_stage;
 #endif
-#ifdef UMI26_M17
+#ifdef UMI26_M18
+static unsigned m18_count;
+static uint64_t m18_monitored = 304500 * 19200ULL + 1;
+static struct { uint64_t first, end, irq, switches, max_late; }
+    m18_stats = {500, 500 + 303410 * 19200ULL + 19199, 1205, 1854, 201234};
+#elif defined(UMI26_M17)
 static unsigned m17_count;
 static uint64_t m17_monitored = 1190400000;
 static struct { uint64_t first, end, irq, switches, max_late; }
@@ -97,12 +102,17 @@ int main(void)
     assert(umi26_io_state == U6_RX && sends == 1);
     complete(USB_EP_IN, 14, 1);
     assert(umi26_io_state == U6_RX && sends == 1);
-#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
     /* Include one out-of-range value in each dimension. The host checks
      * every response, including the rejection of contradictory tuples. */
-#ifdef UMI26_M17
+#if defined(UMI26_M17) || defined(UMI26_M18)
+#ifdef UMI26_M18
+    unsigned *counter = &m18_count;
+    const char header[] = "OKAYM18-", success[] = "00-6-600";
+#else
     unsigned *counter = &m17_count;
     const char header[] = "OKAYM17-", success[] = "00-6-600";
+#endif
     const unsigned target = 600, max_count = 601, max_status = 29, final_stage = 6;
 #elif defined(UMI26_M16)
     unsigned *counter = &m16_count;
@@ -123,7 +133,7 @@ int main(void)
             for (*counter = 0; *counter <= max_count; ++*counter) {
                 complete(USB_EP_OUT, sizeof(query) - 1, 1);
                 unsigned reply_size = base_size;
-#ifdef UMI26_M17
+#if defined(UMI26_M17) || defined(UMI26_M18)
                 if (!umi26_memory_result && m12_stage == final_stage && *counter == target) reply_size += 45;
 #endif
                 assert(umi26_io_state == U6_TX && last_size == reply_size);
@@ -135,6 +145,17 @@ int main(void)
             }
         }
     }
+#ifdef UMI26_M18
+    /* A counter that cannot fit in the wire format must not wrap into a
+     * plausible success frame, even at 600 completed rounds. */
+    umi26_memory_result = 0;
+    m12_stage = final_stage;
+    m18_count = target;
+    m18_stats.switches = (1ULL << 32) + 1200;
+    complete(USB_EP_OUT, sizeof(query) - 1, 1);
+    assert(last_size == 16 && !memcmp(usb_tx_buf, "OKAYM18-27-6-600", 16));
+    complete(USB_EP_IN, last_size, 1);
+#endif
     memcpy(usb_rx_buf, "getvar:all", 10);
     complete(USB_EP_OUT, 10, 1);
     assert(last_size == 13 && !memcmp(usb_tx_buf, "FAILread only", 13));

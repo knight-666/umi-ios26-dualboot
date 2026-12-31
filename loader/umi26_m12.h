@@ -1,4 +1,4 @@
-/* M12 through M17. A single build-time ARM64 image is run in an exclusively
+/* M12 through M18. A single build-time ARM64 image is run in an exclusively
  * claimed 2 GiB window. No address, bytes or commands from USB. */
 #ifndef UMI26_M12_H
 #define UMI26_M12_H
@@ -32,29 +32,50 @@ _Static_assert(M12_TOP == M12_LOAD + M12_SIZE &&
     "M12 image bounds");
 
 static unsigned umi26_memory_result = M7_NOT_RUN, m12_stage;
-#if (defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)) != defined(M12_SAMPLE)
+#if (defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)) != defined(M12_SAMPLE)
 #error "Mismatch between the XNU profile and its EFI supervisor"
 #endif
 #if defined(UMI26_M15) != defined(M12_PULSES)
 #error "M15 needs its own pulse window"
 #endif
-#if defined(UMI26_M17) != defined(M12_ROUNDS)
-#error "M17 needs its own scheduler records"
+#if (defined(UMI26_M17) + defined(UMI26_M18)) != defined(M12_ROUNDS)
+#error "Scheduler trial needs its own scheduler records"
 #endif
-#ifdef UMI26_M17
-#if M12_PROFILE != 17 || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
-#error "M17 requires an isolated scheduler image"
+#ifdef M12_ROUNDS
+#if (defined(UMI26_M17) && M12_PROFILE != 17) || (defined(UMI26_M18) && M12_PROFILE != 18) || \
+     defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
+#error "Each profile requires an isolated scheduler image"
 #endif
 #include "umi26_m16_check.h"
+#ifdef UMI26_M18
+#include "umi26_m18_check.h"
+#define sched_count m18_count
+#define sched_stats m18_stats
+#define sched_monitored m18_monitored
+#define sched_accept m18_accept
+#define sched_result m18_result
+#define sched_expired m18_expired
+#define SCHED_TOTAL M18_TOTAL
+#define SCHED_RATE M18_RATE
+#else
 #include "umi26_m17_check.h"
+#define sched_count m17_count
+#define sched_stats m17_stats
+#define sched_monitored m17_monitored
+#define sched_accept m17_accept
+#define sched_result m17_result
+#define sched_expired m17_expired
+#define SCHED_TOTAL M17_TOTAL
+#define SCHED_RATE M17_RATE
+#endif
 _Static_assert(M12_IN(M12_SAMPLE, 64) && !(M12_SAMPLE & 127) &&
-    M12_IN(M12_ROUNDS, M17_TOTAL * 64) && !(M12_ROUNDS & 127) &&
-    (M12_ROUNDS + M17_TOTAL * 64 <= M12_SAMPLE || M12_SAMPLE + 128 <= M12_ROUNDS),
-    "M17 scheduler bounds");
-static unsigned m17_count, m17_bad;
-static struct m17_stats m17_stats;
-static uint64_t m17_seen[M17_TOTAL][8];
-static uint64_t m17_monitored;
+    M12_IN(M12_ROUNDS, SCHED_TOTAL * 64) && !(M12_ROUNDS & 127) &&
+    (M12_ROUNDS + SCHED_TOTAL * 64 <= M12_SAMPLE || M12_SAMPLE + 128 <= M12_ROUNDS),
+    "Scheduler bounds");
+static unsigned sched_count, sched_bad;
+static struct sched_stats sched_stats;
+static uint64_t sched_seen[SCHED_TOTAL][8];
+static uint64_t sched_monitored;
 #elif defined(UMI26_M16)
 #if M12_PROFILE != 16 || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15)
 #error "M16 requires an isolated scheduler image"
@@ -183,43 +204,43 @@ static unsigned m15_verify(const uint64_t *r)
 }
 #endif
 
-#ifdef UMI26_M17
-static void m17_poll(uint64_t start)
+#ifdef M12_ROUNDS
+static void sched_poll(uint64_t start)
 {
-    while (m17_count < M17_TOTAL && !m17_bad) {
-        unsigned i = m17_count;
+    while (sched_count < SCHED_TOTAL && !sched_bad) {
+        unsigned i = sched_count;
         uintptr_t address = M12_ROUNDS + i * 64;
         volatile uint64_t *slot = (volatile uint64_t *)address;
         m8_sync(address & ~127ULL, 128, 1);
         uint64_t seq = slot[0];
         if (!seq) break;
         __asm__ volatile("dmb ishld" ::: "memory");
-        for (unsigned j = 0; j < 8; ++j) m17_seen[i][j] = slot[j];
-        if (seq != i + 1 || !m17_accept(&m17_stats, m17_seen[i], i, start, READ_SYSREG(CNTVCT_EL0))) {
-            m17_bad = 1;
+        for (unsigned j = 0; j < 8; ++j) sched_seen[i][j] = slot[j];
+        if (seq != i + 1 || !sched_accept(&sched_stats, sched_seen[i], i, start, READ_SYSREG(CNTVCT_EL0))) {
+            sched_bad = 1;
             break;
         }
-        ++m17_count;
+        ++sched_count;
     }
 }
 
-static unsigned m17_verify(uint64_t start, const uint64_t *summary)
+static unsigned sched_verify(uint64_t start, const uint64_t *summary)
 {
-    if (m12_stage == 6) m17_poll(start);
-    m17_monitored = READ_SYSREG(CNTVCT_EL0) - start;
-    if (m17_bad) return 27;
+    if (m12_stage == 6) sched_poll(start);
+    sched_monitored = READ_SYSREG(CNTVCT_EL0) - start;
+    if (sched_bad) return 27;
     /* Re-read even the unused tail after shutdown. No stale slot is valid. */
-    m8_sync(M12_ROUNDS, M17_TOTAL * 64, 1);
-    for (unsigned i = 0; i < M17_TOTAL; ++i) {
+    m8_sync(M12_ROUNDS, SCHED_TOTAL * 64, 1);
+    for (unsigned i = 0; i < SCHED_TOTAL; ++i) {
         volatile uint64_t *p = (volatile uint64_t *)(M12_ROUNDS + i * 64);
         for (unsigned j = 0; j < 8; ++j)
-            if (p[j] != m17_seen[i][j]) return m12_stage == 6 ? 27 : 15;
+            if (p[j] != sched_seen[i][j]) return m12_stage == 6 ? 27 : 15;
     }
-    return m17_result(&m17_stats, summary, m12_stage, m17_count, m12_read64(M12_COUNT), m17_monitored);
+    return sched_result(&sched_stats, summary, m12_stage, sched_count, m12_read64(M12_COUNT), sched_monitored);
 }
 #endif
 
-#if defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
 #define m12_progress_ok m16_progress_ok
 #define m12_finished m16_finished
 #elif defined(UMI26_M14) || defined(UMI26_M15)
@@ -232,12 +253,12 @@ static unsigned m17_verify(uint64_t start, const uint64_t *summary)
 static unsigned m12_watch(efi_boot_services *bs, int *release)
 {
     const uint64_t start = READ_SYSREG(CNTVCT_EL0);
-#ifdef UMI26_M17
+#ifdef M12_ROUNDS
     uint64_t progress = start, last_pet = start;
     for (unsigned i = 0; i < 100000; ++i) {
         uint64_t now = READ_SYSREG(CNTVCT_EL0);
-        if (m17_expired(start, progress, now)) break;
-        if (now - last_pet >= M17_RATE / 2) {
+        if (sched_expired(start, progress, now)) break;
+        if (now - last_pet >= SCHED_RATE / 2) {
             m12_pet();
             last_pet = now;
         }
@@ -249,7 +270,7 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
 #endif
         uint64_t beat = m12_read64(M12_LIVE + 8);
         if (!m12_progress_ok(m12_stage, beat)) return 15;
-#ifdef UMI26_M17
+#ifdef M12_ROUNDS
         if (beat > m12_stage) progress = READ_SYSREG(CNTVCT_EL0);
 #endif
         m12_stage = (unsigned)beat;
@@ -258,11 +279,11 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
 #ifdef UMI26_M15
         if (state == 0 && beat == 5) m15_poll();
 #endif
-#ifdef UMI26_M17
+#ifdef M12_ROUNDS
         if (!state && beat == 6) {
-            unsigned prev = m17_count;
-            m17_poll(start);
-            if (m17_count != prev) progress = READ_SYSREG(CNTVCT_EL0);
+            unsigned prev = sched_count;
+            sched_poll(start);
+            if (sched_count != prev) progress = READ_SYSREG(CNTVCT_EL0);
         }
 #endif
         if (state == 0 || state == 2) continue;
@@ -278,13 +299,13 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
                           m12_read64(M12_OFF), m12_read64(M12_TTEP), M12_BOOT,
                           m12_read32(M12_IRQ), m12_read64(M12_COUNT))) return 15;
         *release = 1;
-#if defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
         uint64_t sample[8];
         m8_sync(M12_SAMPLE, 128, 0);
         for (unsigned j = 0; j < 8; ++j)
             sample[j] = ((volatile uint64_t *)M12_SAMPLE)[j];
-#ifdef UMI26_M17
-        return m17_verify(start, sample);
+#ifdef M12_ROUNDS
+        return sched_verify(start, sample);
 #elif defined(UMI26_M16)
         return m16_decode(sample, m12_stage, m12_read64(M12_COUNT), &m16_count);
 #elif defined(UMI26_M15)
@@ -299,9 +320,9 @@ static unsigned m12_watch(efi_boot_services *bs, int *release)
 #endif
         return M7_OK;
     }
-#ifdef UMI26_M17
-    m17_monitored = READ_SYSREG(CNTVCT_EL0) - start;
-    if (m12_stage == 6 && m17_count < M17_TOTAL) return m17_bad ? 27 : 28;
+#ifdef M12_ROUNDS
+    sched_monitored = READ_SYSREG(CNTVCT_EL0) - start;
+    if (m12_stage == 6 && sched_count < SCHED_TOTAL) return sched_bad ? 27 : 28;
     return m12_stage >= 4 ? 16 : 14;
 #elif defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16)
     return m12_stage >= 4 ? 16 : 14;
@@ -334,14 +355,14 @@ static unsigned m12_run(efi_boot_services *bs, int *release)
         !umi26_layout_ok(UMI26_TRIAL_BASE, UMI26_TRIAL_SIZE - UMI26_LOG_BYTES,
                          M12_TOP, m12_read64(M12_ARGS + 8), m12_read64(M12_ARGS + 96),
                          m12_read32(M12_ARGS + 104))) return 19;
-#if defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
     if (m12_read64(M12_SAMPLE)) return 19;
 #endif
-#ifdef UMI26_M17
-    for (unsigned j = 0; j < M17_TOTAL * 8; ++j)
+#ifdef M12_ROUNDS
+    for (unsigned j = 0; j < SCHED_TOTAL * 8; ++j)
         if (((volatile uint64_t *)M12_ROUNDS)[j]) return 19;
 #endif
-#if defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
     /* Reject video and stale worker state before releasing CPU 7. */
     for (unsigned j = 40; j < 88; j += 8)
         if (m12_read64(M12_ARGS + j)) return 19;

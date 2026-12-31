@@ -81,7 +81,11 @@ def extract_shim(image, fd, dtb, ramdisk, payload):
 
 
 def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, exchange=False,
-         heartbeat=False, mmu=False, handoff=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False):
+         heartbeat=False, mmu=False, handoff=False, m12=False, m13=False, m14=False, m15=False,
+         m16=False, m17=False, m18=False):
+    if m18 and any((core7, features, report, memory, exchange, heartbeat, mmu, handoff,
+                    m12, m13, m14, m15, m16, m17)):
+        raise ValueError("M18 requires a separate package")
     if m17 and any((core7, features, report, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16)):
         raise ValueError("M17 requires a separate package")
     if m16 and any((core7, features, report, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15)):
@@ -112,8 +116,11 @@ def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, 
         out = OUT.with_name("umi26-ram-m16")
     if m17:
         out = OUT.with_name("umi26-ram-m17")
+    if m18:
+        out = OUT.with_name("umi26-ram-m18")
     efi = (out / "loader.efi").read_bytes()
-    verify_efi(efi, core7, features, report, memory, exchange, heartbeat, mmu, handoff, m12, m13, m14, m15, m16, m17)
+    verify_efi(efi, core7, features, report, memory, exchange, heartbeat, mmu, handoff,
+               m12, m13, m14, m15, m16, m17, m18)
     (tmp / "loader.efi").write_bytes(efi)
     for path in ("xnuloader/mkpayload.py", f"{UMI_TOOLS}/mkimage.py", f"{UMI_TOOLS}/bootshim.S"):
         copy_input(umi / path, tmp / path)
@@ -145,7 +152,8 @@ def pack(tmp, umi, mu, core7=False, features=False, report=False, memory=False, 
     check_pin("shim.bin", shim)
     (out / "menu.payload").write_bytes(payload)
     (out / "umi26-menu.img").write_bytes(image)
-    kind = ("M17 RAM XNU repeated timed worker wakeups" if m17 else
+    kind = ("M18 RAM XNU 600 rounds with two timed workers" if m18 else
+            "M17 RAM XNU repeated timed worker wakeups" if m17 else
             "M16 RAM XNU timed worker wakeup" if m16 else
             "M15 RAM XNU timer IRQ heartbeats" if m15 else
             "M14 RAM XNU virtual timer IRQ check" if m14 else "M13 RAM XNU read-only GIC check" if m13 else
@@ -163,6 +171,7 @@ def main():
     profile.add_argument("--exchange", action="store_true", help="package the M8 exchange test")
     profile.add_argument("--mmu-test", action="store_true", help="M10 CPU 7 with 16 KiB translation")
     profile.add_argument("--handoff", action="store_true", help="package the M11 high VA handoff test")
+    profile.add_argument("--m18", action="store_true", help="package the local M18 XNU experiment")
     profile.add_argument("--m17", action="store_true", help="package the local M17 XNU experiment")
     profile.add_argument("--m16", action="store_true", help="package the local M16 XNU experiment")
     profile.add_argument("--m15", action="store_true", help="package the local M15 XNU experiment")
@@ -177,7 +186,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="umi26-menu-") as work:
             pack(Path(work).resolve(), args.umi, args.mu, args.core7, args.features, args.usb_report,
                  args.memory_test, args.exchange, args.heartbeat, args.mmu_test, args.handoff,
-                 args.m12, args.m13, args.m14, args.m15, args.m16, args.m17)
+                 args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18)
     except (ValueError, OSError, zlib.error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

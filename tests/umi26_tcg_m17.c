@@ -18,7 +18,14 @@ extern size_t qemu_plugin_tb_n_insns(const TB *);
 extern Insn *qemu_plugin_tb_get_insn(const TB *, size_t);
 extern uint64_t qemu_plugin_insn_vaddr(const Insn *);
 
-enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC, NPOINTS };
+enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
+#if TRACE_M18
+       HANDOFF,
+#define TRACE_LABEL "M18-TRACE"
+#else
+#define TRACE_LABEL "M17-TRACE"
+#endif
+       NPOINTS };
 static struct point { const char *name; uint64_t addr; unsigned hits; } points[NPOINTS] = {
 #include "targets.h"
 };
@@ -30,9 +37,14 @@ static void observe(unsigned core, void *arg)
     struct point *p = arg;
     size_t id = p - points;
     if (id == BEGIN) active = 1;
-    if (active || id >= TRUST) ++p->hits;
+    if (active || (id >= TRUST && id <= PANIC)) ++p->hits;
     if (!active) return;
     if (id == SWITCH) switched = 1;
+#if TRACE_M18
+    /* When a blocked thread donates its stack, XNU switches threads via
+     * machine_stack_handoff without entering Switch_context. */
+    if (id == HANDOFF) switched = 1;
+#endif
     if (id == WORK) {
         if (!switched) ++missed;
         switched = 0;
@@ -56,8 +68,8 @@ static void done(uint64_t id, void *arg)
 {
     (void)id; (void)arg;
     for (unsigned i = 0; i < NPOINTS; ++i)
-        fprintf(stderr, "M17-TRACE %s %u\n", points[i].name, points[i].hits);
-    fprintf(stderr, "M17-TRACE missed %u\n", missed);
+        fprintf(stderr, TRACE_LABEL " %s %u\n", points[i].name, points[i].hits);
+    fprintf(stderr, TRACE_LABEL " missed %u\n", missed);
 }
 
 int qemu_plugin_install(uint64_t id, const struct qemu_info *info, int argc, char **argv)

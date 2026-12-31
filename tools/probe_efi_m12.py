@@ -19,38 +19,52 @@ TRACE_POINTS = ("_umi26_m17_after_spllo", "_umi26_m17_worker", "_umi26_m17_off",
                 "_rtclock_intr", "_trust_cache_runtime_init", "_bsd_init", "_panic")
 
 
-def trace_plugin(folder, kernel, qemu, nm):
+def trace_points(m18):
+    if not m18:
+        return TRACE_POINTS
+    return tuple(p.replace("_m17_", "_m18_") for p in TRACE_POINTS) + ("_machine_stack_handoff",)
+
+
+def trace_plugin(folder, kernel, qemu, nm, m18=False):
+    targets = trace_points(m18)
     version = subprocess.check_output([qemu, "--version"], text=True)
     if not version.startswith("QEMU emulator version 8.2."):
         raise ValueError("the optional instruction counter requires QEMU 8.2")
     symbols = {}
     for line in subprocess.check_output([nm, kernel], text=True).splitlines():
         fields = line.split()
-        if len(fields) != 3 or fields[2] not in TRACE_POINTS:
+        if len(fields) != 3 or fields[2] not in targets:
             continue
         name = fields[2]
         address = int(fields[0], 16)
         if name in symbols or address in symbols.values() or not 0xfffffff004000000 <= address < 2**64:
             raise ValueError("ambiguous or invalid trace address")
         symbols[name] = address
-    if set(symbols) != set(TRACE_POINTS):
-        raise ValueError("missing M17 trace targets")
+    if set(symbols) != set(targets):
+        raise ValueError("missing scheduler trace targets")
     (folder / "targets.h").write_text("".join(
-        f'{{"{name}", {symbols[name]:#x}ULL, 0}},\n' for name in TRACE_POINTS))
+        f'{{"{name}", {symbols[name]:#x}ULL, 0}},\n' for name in targets))
     subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I.",
-                    "-o", "trace.so", ROOT / "tests/umi26_tcg_m17.c"], cwd=folder, check=True)
+                    f"-DTRACE_M18={int(m18)}", "-o", "trace.so", ROOT / "tests/umi26_tcg_m17.c"], cwd=folder, check=True)
     return ["-plugin", "./trace.so"]
 
 
-def check_trace(output, irq):
-    records = re.findall(r"^M17-TRACE (\w+) ([0-9]+)$", output.decode(errors="replace"), re.M)
+def check_trace(output, irq, m18=False):
+    targets = trace_points(m18)
+    label = "M18" if m18 else "M17"
+    records = re.findall(rf"^{label}-TRACE (\w+) ([0-9]+)$", output.decode(errors="replace"), re.M)
     counts = {key: int(value) for key, value in records}
-    if len(counts) != len(records) or set(counts) != set(TRACE_POINTS) | {"missed"}:
+    if len(counts) != len(records) or set(counts) != set(targets) | {"missed"}:
         raise ValueError("missing or ambiguous execution counts")
-    expected = (1, 600, 1, None, 600, 600, None, 0, 0, 0)
-    if (any(n is not None and counts[k] != n for k, n in zip(TRACE_POINTS, expected)) or
-            counts["_Switch_context"] < 600 or counts["missed"] or counts["_rtclock_intr"] < irq):
-        raise ValueError(f"unexpected M17 execution counts: {counts}")
+    calls = 1200 if m18 else 600
+    expected = (1, calls, 1, None, calls, calls, None, 0, 0, 0)
+    switches = counts["_Switch_context"]
+    if m18:
+        expected += (None,)
+        switches += counts["_machine_stack_handoff"]
+    if (any(n is not None and counts[k] != n for k, n in zip(targets, expected)) or
+            switches < calls or counts["missed"] or counts["_rtclock_intr"] < irq):
+        raise ValueError(f"unexpected scheduler execution counts: {counts}")
     return counts
 
 
@@ -73,7 +87,7 @@ def scheduler_record(output, expected):
     return values
 
 
-def sustained_record(output, expected, soak):
+def sustained_record(output, expected, soak, m18=False):
     records = re.findall(rb"ROUNDS ([^\r\n]*)\r", output)
     if len(records) != 1 or not re.fullmatch(rb"[0-9A-F]{16}( [0-9A-F]{16}){4}", records[0]):
         raise ValueError("invalid QEMU round statistics")
@@ -82,11 +96,19 @@ def sustained_record(output, expected, soak):
     n = int(expected[-3:])
     hz = 19200000
     scale = 5 if soak else 1
-    minimum = sum((1 + i % 3) * scale * (hz // 20) for i in range(n))
+    if m18:
+        minimum = n * (hz // (2 if soak else 20))
+        budget = 330 if soak else 60
+    else:
+        minimum = sum((1 + i % 3) * scale * (hz // 20) for i in range(n))
+        budget = scale * 60 + 30
     if not n and any(values):
         raise ValueError("early failure touched the scheduler")
-    if n and (not minimum <= duration <= monitored < (scale * 60 + 30) * hz or
-              switches < n or interrupts < n or late > duration - minimum or late >= 2 * hz):
+    if n and (not minimum <= duration <= monitored < budget * hz or
+              switches < n or interrupts < n or
+              (not m18 and late > duration - minimum) or late >= 2 * hz or
+              (m18 and (duration >= (budget - 5) * hz or
+                        late > max(hz // (4 if soak else 40) - 1, duration - minimum)))):
         raise ValueError("inconsistent QEMU round statistics")
     if expected.startswith(b"28-") and monitored - duration < 5 * hz:
         raise ValueError("premature stall timeout")
@@ -96,17 +118,17 @@ def sustained_record(output, expected, soak):
 
 
 def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False, m16=False,
-          m17=False, soak=False, trace_workers=False):
-    if trace_workers and not (m17 and (quick or soak)):
-        raise ValueError("trace a single M17 case using --quick or --soak")
-    if soak and not m17:
-        raise ValueError("soak is only supported by the M17 paired image")
+          m17=False, soak=False, trace_workers=False, m18=False):
+    if trace_workers and not ((m17 or m18) and (quick or soak)):
+        raise ValueError("trace a single scheduler case using --quick or --soak")
+    if soak and not (m17 or m18):
+        raise ValueError("soak is only supported by M17 and M18 paired images")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17)
-        plugin = trace_plugin(folder, kernel, qemu, nm) if trace_workers else []
+        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
+        plugin = trace_plugin(folder, kernel, qemu, nm, m18) if trace_workers else []
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -135,13 +157,17 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                      ("2G", 0xa1000000, b"02-0-0"), ("6G", 0x140000000, b"02-0-0"),
                      ("6G", 0xa1000000, b"20-0-0")]
         profile = b"M16" if m16 else b"M15" if m15 else b"M14" if m14 else b"M13" if m13 else b"M12"
-        if m17:
-            profile = b"M17"
-            compiler.append("-DUMI26_M17")
+        if m17 or m18:
+            profile = b"M18" if m18 else b"M17"
+            compiler.append("-DUMI26_" + profile.decode())
             cases = [("6G", 0xa1000000, b"00-6-600")]
             if soak:
-                compiler.extend(["-DM17_SOAK", "-DM17_MODE=2"])
+                compiler.append("-DSCHED_SOAK")
+                if m17:
+                    compiler.extend(["-DM17_SOAK", "-DSCHED_MODE=2"])
             else:
+                if m18:
+                    compiler.append("-DM18_SHORT")
                 cases += [("6G", 0xa1000000, b"26-6-007"), ("6G", 0xa1000000, b"26-6-007"),
                           ("6G", 0xa1000000, b"28-6-007"), ("2G", 0xa1000000, b"02-0-000"),
                           ("6G", 0x140000000, b"02-0-000"), ("6G", 0xa1000000, b"20-0-000"),
@@ -150,12 +176,14 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
         for size, base, expected in cases[:1] if quick else cases:
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected.startswith(b"20-0") else []
+            if m18 and not soak and expected.endswith(b"-600"):
+                flags.append("-DSCHED_MODE=2")
             if expected == b"26-6-007":
-                flags.append(f"-DM17_MODE={next(faults)}")
+                flags.append(f"-DSCHED_MODE={next(faults)}")
             if expected == b"28-6-007":
-                flags.append("-DM17_MODE=4")
+                flags.append("-DSCHED_MODE=4")
             if expected == b"27-6-600":
-                flags.append("-DM17_CORRUPT")
+                flags.append("-DSCHED_CORRUPT")
             if expected == b"26-6-0":
                 flags.append("-DM16_LATE_CALL")
             if expected == b"23-5-2":
@@ -194,16 +222,16 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
             if m16:
                 print("flags, IRQ delta, ticks, XNU timer delta, worker entries:",
                       *scheduler_record(run.stdout, expected), flush=True)
-            if soak and run.stdout.count(b"M17 WATCHDOG 360") != 1:
+            if soak and run.stdout.count(b"SCHED WATCHDOG 360") != 1:
                 raise ValueError("missing bounded QEMU firmware watchdog")
             if frames != [expected] or (m13 and len(expected) != 7):
                 raise ValueError(f"unexpected {profile} results: {frames}, expected {expected}")
-            if m17:
-                values = sustained_record(run.stdout, expected, soak)
+            if m17 or m18:
+                values = sustained_record(run.stdout, expected, soak, m18)
                 print("duration, monitored, IRQ, boot switches, max lateness (19.2 MHz ticks):",
                       *values, *flags, flush=True)
                 if plugin:
-                    print("Execution counts", check_trace(run.stderr, values[2]), flush=True)
+                    print("Execution counts", check_trace(run.stderr, values[2], m18), flush=True)
             print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, {profile.decode()} {expected.decode()}", flush=True)
 
 
@@ -216,8 +244,9 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
     mode = parser.add_mutually_exclusive_group()
-    parser.add_argument("--trace-workers", action="store_true", help="count actual M17 entries on QEMU 8.2")
-    parser.add_argument("--soak", action="store_true", help="five-minute M17 QEMU test")
+    parser.add_argument("--trace-workers", action="store_true", help="count actual worker entries on QEMU 8.2")
+    parser.add_argument("--soak", action="store_true", help="five-minute M17 or M18 QEMU test")
+    mode.add_argument("--m18", action="store_true", help="600 pairs of alternating XNU worker calls")
     mode.add_argument("--m17", action="store_true", help="600 scheduled wakeups and recovery")
     mode.add_argument("--m16", action="store_true", help="XNU delayed worker and scheduler return")
     mode.add_argument("--m15", action="store_true", help="five IRQs with per-pulse acknowledgement")
@@ -225,4 +254,4 @@ if __name__ == "__main__":
     mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
     probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15, opts.m16,
-          opts.m17, opts.soak, opts.trace_workers)
+          opts.m17, opts.soak, opts.trace_workers, opts.m18)

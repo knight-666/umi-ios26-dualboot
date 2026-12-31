@@ -11,15 +11,17 @@ else:
 
 SIZE = 0x7ff00000
 RAM_BYTES = 0x1000000
-M17_ROUNDS_BYTES = 600 * 64
+ROUNDS_BYTES = 600 * 64
 FIELDS = {"__start", "_start_first_cpu", "_umi26_live", "_umi26_trust_sample",
           "_cpu_ttep", "_bootstrap_pagetables", "_umi26_irq_stage", "_umi26_irq_count",
           "_ml_enable_monitor", "_sart_bootstrap", "_umi26_check_early", "_arm_vm_init"}
 
 
-def _family(virtual, m13, m14, m15, m16, m17=False):
-    if sum((m13, m14, m15, m16, m17)) > 1:
+def _family(virtual, m13, m14, m15, m16, m17=False, m18=False):
+    if sum((m13, m14, m15, m16, m17, m18)) > 1:
         raise ValueError("select one XNU diagnostic")
+    if m18:
+        return "m18"
     if m17:
         return "m17"
     if m16:
@@ -31,21 +33,21 @@ def _family(virtual, m13, m14, m15, m16, m17=False):
     return "paired" if virtual else "m12"
 
 
-def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False, m17=False):
-    family = _family(virtual, m13, m14, m15, m16, m17)
+def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
+    family = _family(virtual, m13, m14, m15, m16, m17, m18)
     need = FIELDS | {f"_umi26_{family}_off", f"_umi26_{family}_state"}
-    if m16 or m17:
+    if m16 or m17 or m18:
         need.update({f"_umi26_{family}_after_spllo", f"_umi26_{family}_worker"})
-    if m17:
-        need.add("_umi26_m17_rounds")
+    if m17 or m18:
+        need.add(f"_umi26_{family}_rounds")
     if m15:
         need.add("_umi26_m15_pulses")
-    if m13 or m14 or m15 or m16 or m17:
+    if m13 or m14 or m15 or m16 or m17 or m18:
         need.update({f"_umi26_{family}_ready", f"_umi26_{family}_sample",
                      f"_umi26_{family}_hvc" if virtual else f"_umi26_{family}_smc"})
     elif virtual:
         need.add("_umi26_paired_hold")
-    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13", "m14", "m15", "m16", "m17") if v != family)
+    wrong = tuple(f"_umi26_{v}_" for v in ("paired", "m12", "m13", "m14", "m15", "m16", "m17", "m18") if v != family)
     forbidden = {"_umi26_irq_selftest", f"_umi26_{family}_smc" if virtual else f"_umi26_{family}_hvc"}
     values = {}
     for line in lines:
@@ -77,19 +79,20 @@ def clear_seed(ram):
     return pos
 
 
-def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=False, m16=False, m17=False):
-    family = _family(virtual, m13, m14, m15, m16, m17)
+def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=False,
+          m16=False, m17=False, m18=False):
+    family = _family(virtual, m13, m14, m15, m16, m17, m18)
     if image.stat().st_size > 0x4000000:
         raise ValueError("oversize kernel")
     data = image.read_bytes()
     if subprocess.check_output([nm, "-u", image]).strip():
         raise ValueError("unresolved kernel references")
     lines = subprocess.check_output([nm, image], text=True).splitlines()
-    syms = collect_symbols(lines, virtual, m13, m14, m15, m16, m17)
-    ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual, headless=m16 or m17)
+    syms = collect_symbols(lines, virtual, m13, m14, m15, m16, m17, m18)
+    ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual, headless=m16 or m17 or m18)
     if len(ram) != RAM_BYTES:
         raise ValueError("wrong XNU memory layout")
-    if (m16 or m17) and any(ram[mmu.ARGS - mmu.LOAD + 40:mmu.ARGS - mmu.LOAD + 88]):
+    if (m16 or m17 or m18) and any(ram[mmu.ARGS - mmu.LOAD + 40:mmu.ARGS - mmu.LOAD + 88]):
         raise ValueError(f"{family.upper()} must not have a framebuffer")
     # Remove the QEMU fixture seed. Only obtain a fresh one at runtime on umi.
     seed = clear_seed(ram)
@@ -110,26 +113,26 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=
         spans.append((phys, phys + width))
     if len(set(offsets.values())) != len(offsets) or offsets["BOOT"] % 16384:
         raise ValueError("unexpected kernel layout")
-    if m15 or m16 or m17:
+    if m15 or m16 or m17 or m18:
         for index, (start, end) in enumerate(spans):
             if any(lo < end and start < hi for lo, hi in spans[:index]):
                 raise ValueError(f"overlapping {family.upper()} kernel fields")
-    if m13 or m14 or m15 or m16 or m17:
+    if m13 or m14 or m15 or m16 or m17 or m18:
         sample = syms[f"_umi26_{family}_sample"] - mmu.BASE + mmu.PHYS
         if (not mmu.LOAD <= sample <= mmu.TREE - 128 or sample % 128 or
                 any(ram[sample - mmu.LOAD:sample - mmu.LOAD + 64]) or
                 any(lo < sample + 64 and sample < hi for lo, hi in spans)):
             raise ValueError(f"invalid {family.upper()} status record")
         offsets["SAMPLE"] = sample
-        if m15 or m17:
+        if m15 or m17 or m18:
             spans.append((sample, sample + 64))
-            key, width = ("ROUNDS", M17_ROUNDS_BYTES) if m17 else ("PULSES", 6 * 128)
+            key, width = ("PULSES", 6 * 128) if m15 else ("ROUNDS", ROUNDS_BYTES)
             array = syms[f"_umi26_{family}_{key.lower()}"] - mmu.BASE + mmu.PHYS
             start = array - mmu.LOAD
             if (not mmu.LOAD <= array <= mmu.TREE - width or array % 128 or
                     any(ram[start:start + width]) or
                     any(lo < array + width and array < hi for lo, hi in spans)):
-                raise ValueError("invalid M17 round array" if m17 else "invalid M15 pulse array")
+                raise ValueError("invalid M15 pulse array" if m15 else f"invalid {family.upper()} round array")
             offsets[key] = array
     elif virtual:
         hold = syms["_umi26_paired_hold"] - mmu.BASE + mmu.PHYS

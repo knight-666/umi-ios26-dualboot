@@ -45,7 +45,7 @@ struct umi26_channel umi26_live __attribute__((aligned(64), used)) = {
              "UMI: RNG ready \n",
 };
 
-#if !defined(UMI26_M16) && !defined(UMI26_M17)
+#if !defined(UMI26_M16) && !defined(UMI26_M17) && !defined(UMI26_M18)
 static thread_call_t pulse_call;
 #endif
 
@@ -60,9 +60,11 @@ umi26_progress(unsigned stage)
     publish_line(&umi26_live.beat);
 }
 
-#if defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M12) || defined(UMI26_M13) || defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
 int
-#ifdef UMI26_M17
+#ifdef UMI26_M18
+umi26_m18_ready(void)
+#elif defined(UMI26_M17)
 umi26_m17_ready(void)
 #elif defined(UMI26_M16)
 umi26_m16_ready(void)
@@ -80,7 +82,7 @@ umi26_m12_ready(void)
 }
 #endif
 
-#if !defined(UMI26_M16) && !defined(UMI26_M17)
+#if !defined(UMI26_M16) && !defined(UMI26_M17) && !defined(UMI26_M18)
 static void
 schedule_pulse(void)
 {
@@ -116,7 +118,7 @@ start_pulse(void)
 #endif
     umi26_progress(6);
     /* Scheduler trials queue their own requests after interrupts are enabled. */
-#if !defined(UMI26_M16) && !defined(UMI26_M17)
+#if !defined(UMI26_M16) && !defined(UMI26_M17) && !defined(UMI26_M18)
     pulse_call = thread_call_allocate(pulse, NULL);
     if (pulse_call == NULL)
         __builtin_trap();

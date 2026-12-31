@@ -18,6 +18,10 @@
     defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16))
 #error "M17 requires its own M12 stage monitor profile"
 #endif
+#if defined(UMI26_M18) && (!defined(UMI26_M12) || defined(UMI26_M13) || \
+    defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17))
+#error "M18 requires its own M12 stage monitor profile"
+#endif
 #if defined(UMI26_M12) && (!defined(UMI26_MEMORY_TEST) || !defined(UMI26_USB_REPORT) || \
     defined(UMI26_HEARTBEAT) || defined(UMI26_MMU_TEST) || defined(UMI26_HANDOFF) || \
     defined(UMI26_EXCHANGE) || defined(UMI26_CORE7) || defined(UMI26_QEMU_PROGRESS))
@@ -31,7 +35,9 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
 {
     static const char query[] = "getvar:umi26-report";
     static const char unsupported[] = "FAILread only";
-#ifdef UMI26_M17
+#ifdef UMI26_M18
+    static const char reply[] = "OKAYM18-08-0-000";
+#elif defined(UMI26_M17)
     static const char reply[] = "OKAYM17-08-0-000";
 #elif defined(UMI26_M16)
     static const char reply[] = "OKAYM16-08-0-0";
@@ -60,12 +66,16 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
         return sizeof(unsupported) - 1;
     }
     memcpy(out, reply, sizeof(reply) - 1);
-#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17)
+#if defined(UMI26_M14) || defined(UMI26_M15) || defined(UMI26_M16) || defined(UMI26_M17) || defined(UMI26_M18)
     /* Invalid tuples keep the not-run response. M15 counts only the
      * verified prefix. Saturating this field could create false success. */
     unsigned status = umi26_memory_result, stage = m12_stage;
-#ifdef UMI26_M17
+#if defined(UMI26_M17) || defined(UMI26_M18)
+#ifdef UMI26_M18
+    unsigned count = m18_count;
+#else
     unsigned count = m17_count;
+#endif
     unsigned target = 600, maximum = 600, final_stage = 6;
     int trial_error = stage == 6 && (status == 27 ||
                       ((status == 26 || status == 28) && count < target));
@@ -87,14 +97,14 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
          (!stage && ((status >= 1 && status <= 8) || (status >= 10 && status <= 20))) ||
          status == 6 || status == 7 || (status >= 14 && status <= 18) ||
          (status == 22 && stage == 4) ||
-#if !defined(UMI26_M16) && !defined(UMI26_M17)
+#if !defined(UMI26_M16) && !defined(UMI26_M17) && !defined(UMI26_M18)
          (status == 23 && stage == 5) ||
 #endif
          (status == 24 && stage >= 4))) {
         out[8] = '0' + status / 10;
         out[9] = '0' + status % 10;
         out[11] = '0' + stage;
-#ifdef UMI26_M17
+#if defined(UMI26_M17) || defined(UMI26_M18)
         out[13] = '0' + count / 100;
         out[14] = '0' + count / 10 % 10;
         out[15] = '0' + count % 10;
@@ -102,8 +112,16 @@ static unsigned umi26_answer(const uint8_t *request, uint64_t length, uint8_t *o
          * One Fastboot reply, no device addresses or command inputs. */
         if (!status) {
             static const char digits[] = "0123456789ABCDEF";
+#ifdef UMI26_M18
+            /* Five minutes at 19.2 MHz exceeds 32 bits. Only the elapsed
+             * times use whole milliseconds. Keep peak lateness in ticks. */
+            uint64_t values[5] = {(m18_stats.end - m18_stats.first) / 19200ULL,
+                                  m18_monitored / 19200ULL, m18_stats.irq,
+                                  m18_stats.switches, m18_stats.max_late};
+#else
             uint64_t values[5] = {m17_stats.end - m17_stats.first, m17_monitored,
                                   m17_stats.irq, m17_stats.switches, m17_stats.max_late};
+#endif
             unsigned pos = sizeof(reply) - 1;
             _Static_assert(sizeof(reply) - 1 + 5 * 9 <= 64, "Fastboot response limit");
             for (unsigned i = 0; i < 5; ++i) {

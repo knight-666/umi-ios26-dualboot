@@ -42,9 +42,10 @@ def find_smc(blob):
     return calls[0]
 
 
-def embedded_entry(data, ram, pc, *, m13=False, m14=False, m15=False, m16=False, m17=False):
+def embedded_entry(data, ram, pc, *, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Match the entire pre-seed buffer, then take the real 4 KiB secondary stub."""
-    verify_efi(data, m12=not (m13 or m14 or m15 or m16 or m17), m13=m13, m14=m14, m15=m15, m16=m16, m17=m17)
+    verify_efi(data, m12=not (m13 or m14 or m15 or m16 or m17 or m18),
+               m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
     empty = bytearray(ram)
     m12_image.clear_seed(empty)
     mmu.require(data.count(empty) == 1, "EFI kernel or its boot arguments changed")
