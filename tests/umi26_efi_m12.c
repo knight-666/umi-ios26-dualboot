@@ -46,7 +46,10 @@ static int scheduler_started;
 #if defined(UMI26_BLOCK_PROBE) != defined(M12_BLOCK)
 #error "Block observer and staged kernel disagree"
 #endif
-#if defined(UMI26_DISK_PROBE) && defined(UMI26_BLOCK_PROBE)
+#if defined(UMI26_VOLUME_PROBE) != defined(M12_VOLUME)
+#error "Volume observer and staged kernel disagree"
+#endif
+#if defined(UMI26_DISK_PROBE) + defined(UMI26_BLOCK_PROBE) + defined(UMI26_VOLUME_PROBE) > 1
 #error "Select only one storage observer"
 #elif defined(UMI26_DISK_PROBE)
 #if SCHED_MODE != 2 && SCHED_MODE != 5 && SCHED_MODE != 6
@@ -60,6 +63,12 @@ static int scheduler_started;
 #endif
 #define STORAGE_RECORD M12_BLOCK
 #define STORAGE_LABEL L"BLOCK"
+#elif defined(UMI26_VOLUME_PROBE)
+#if SCHED_MODE != 2 && SCHED_MODE != 8 && SCHED_MODE != 9
+#error "The volume observer requires a virtual M18 volume trial"
+#endif
+#define STORAGE_RECORD M12_VOLUME
+#define STORAGE_LABEL L"VOLUME"
 #endif
 #ifdef STORAGE_RECORD
 #if !defined(UMI26_M18) || !M12_VIRTUAL

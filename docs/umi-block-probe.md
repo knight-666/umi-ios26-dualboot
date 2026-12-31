@@ -52,4 +52,4 @@ python3 -m unittest discover -s tests
 
 ## 下一步
 
-还没有创建 `/dev` 节点或经过 [spec_strategy](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/miscfs/specfs/spec_vnops.c) 的完整虚拟文件系统路径。后续需验证正常初始化后能否从设备节点读回同一份数据，再单独测试文件系统挂载。当前没有挂载 APFS 或加载 iOS 用户空间，也没有改变 [Image4 和 AMFI](ram-trust.md) 的状态。
+后续的[设备节点与 FAT12 实验](umi-volume-probe.md)已验证 devfs 内部节点的创建、查找和删除。还没有挂载 `/dev` 或经过 [spec_strategy](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/miscfs/specfs/spec_vnops.c) 的完整虚拟文件系统路径。后续需验证正常初始化后能否从设备节点读回同一份数据，再单独测试文件系统挂载。当前没有挂载 APFS 或加载 iOS 用户空间，也没有改变 [Image4 和 AMFI](ram-trust.md) 的状态。

@@ -12,19 +12,28 @@ else:
 SIZE = 0x7ff00000
 RAM_BYTES = 0x1000000
 ROUNDS_BYTES = 600 * 64
+BLOCK_IO = ("_umi26_block_strategy", "_umi26_block_done")
+VOLUME_DRIVER = frozenset((*BLOCK_IO, "_umi26_block_init", "_umi26_block_finish"))
 PROBE_WORKERS = {
-    "disk": ("read", "check"),
-    "block": ("strategy", "submit", "check", "done"),
+    "disk": ("_umi26_disk_read", "_umi26_disk_check"),
+    "block": ("_umi26_block_submit", "_umi26_block_check", *BLOCK_IO),
+    "volume": ("_umi26_volume_run", "_umi26_volume_check", "_umi26_volume_read_sector", *BLOCK_IO),
 }
 FIELDS = {"__start", "_start_first_cpu", "_umi26_live", "_umi26_trust_sample",
           "_cpu_ttep", "_bootstrap_pagetables", "_umi26_irq_stage", "_umi26_irq_count",
           "_ml_enable_monitor", "_sart_bootstrap", "_umi26_check_early", "_arm_vm_init"}
 
 
-def _family(virtual, m13, m14, m15, m16, m17=False, m18=False, disk_probe=False, block_probe=False):
-    if disk_probe and block_probe:
+def _probe_name(disk_probe, block_probe, volume_probe):
+    return "volume" if volume_probe else "block" if block_probe else "disk" if disk_probe else None
+
+
+def _family(virtual, m13, m14, m15, m16, m17=False, m18=False,
+            disk_probe=False, block_probe=False, volume_probe=False):
+    storage = sum((disk_probe, block_probe, volume_probe))
+    if storage > 1:
         raise ValueError("select only one storage probe")
-    if (disk_probe or block_probe) and not (virtual and m18):
+    if storage and not (virtual and m18):
         raise ValueError("storage probe requires virtual M18")
     if sum((m13, m14, m15, m16, m17, m18)) > 1:
         raise ValueError("select one XNU diagnostic")
@@ -42,12 +51,13 @@ def _family(virtual, m13, m14, m15, m16, m17=False, m18=False, disk_probe=False,
 
 
 def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False, m17=False,
-                    m18=False, disk_probe=False, block_probe=False):
-    family = _family(virtual, m13, m14, m15, m16, m17, m18, disk_probe, block_probe)
+                    m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+    family = _family(virtual, m13, m14, m15, m16, m17, m18, disk_probe, block_probe, volume_probe)
     need = FIELDS | {f"_umi26_{family}_off", f"_umi26_{family}_state"}
-    probe = "block" if block_probe else "disk" if disk_probe else None
+    probe = _probe_name(disk_probe, block_probe, volume_probe)
     if probe:
-        need.update(f"_umi26_{probe}_{name}" for name in (*PROBE_WORKERS[probe], "result"))
+        need.update(PROBE_WORKERS[probe])
+        need.add(f"_umi26_{probe}_result")
     if m16 or m17 or m18:
         need.update({f"_umi26_{family}_after_spllo", f"_umi26_{family}_worker"})
     if m17 or m18:
@@ -68,7 +78,11 @@ def collect_symbols(lines, virtual, m13=False, m14=False, m15=False, m16=False, 
             raise ValueError("unexpected shared RAM disk helper")
         if not disk_probe and parts and parts[-1].startswith("_umi26_disk_"):
             raise ValueError("unexpected disk probe symbol")
-        if not block_probe and parts and parts[-1].startswith("_umi26_block_"):
+        if not volume_probe and parts and parts[-1].startswith("_umi26_volume_"):
+            raise ValueError("unexpected volume probe symbol")
+        # The volume reader shares the block driver, never its test or result.
+        if (not block_probe and parts and parts[-1].startswith("_umi26_block_") and
+                not (volume_probe and parts[-1] in VOLUME_DRIVER)):
             raise ValueError("unexpected block probe symbol")
         if len(parts) != 3:
             continue
@@ -98,15 +112,16 @@ def clear_seed(ram):
 
 
 def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=False,
-          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False):
-    family = _family(virtual, m13, m14, m15, m16, m17, m18, disk_probe, block_probe)
+          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+    family = _family(virtual, m13, m14, m15, m16, m17, m18, disk_probe, block_probe, volume_probe)
     if image.stat().st_size > 0x4000000:
         raise ValueError("oversize kernel")
     data = image.read_bytes()
     if subprocess.check_output([nm, "-u", image]).strip():
         raise ValueError("unresolved kernel references")
     lines = subprocess.check_output([nm, image], text=True).splitlines()
-    syms = collect_symbols(lines, virtual, m13, m14, m15, m16, m17, m18, disk_probe, block_probe)
+    syms = collect_symbols(lines, virtual, m13, m14, m15, m16, m17, m18,
+                           disk_probe, block_probe, volume_probe)
     ram, _, _ = mmu.prepare(data, syms, SIZE, bytes(84), paired=virtual, headless=m16 or m17 or m18)
     if len(ram) != RAM_BYTES:
         raise ValueError("wrong XNU memory layout")
@@ -159,10 +174,9 @@ def stage(tmp, image, nm="llvm-nm", *, virtual=False, m13=False, m14=False, m15=
                 ram[hold - mmu.LOAD:hold - mmu.LOAD + 8]):
             raise ValueError("invalid QEMU hold marker")
         offsets["HOLD"] = hold
-    probe = "block" if block_probe else "disk" if disk_probe else None
+    probe = _probe_name(disk_probe, block_probe, volume_probe)
     if probe:
-        for worker in PROBE_WORKERS[probe]:
-            name = f"_umi26_{probe}_{worker}"
+        for name in PROBE_WORKERS[probe]:
             pc = syms[name] - mmu.BASE + mmu.PHYS
             if (not mmu.LOAD <= pc <= mmu.TREE - 4 or pc % 4 or
                     any(lo < pc + 4 and pc < hi for lo, hi in spans)):

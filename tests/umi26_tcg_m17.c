@@ -26,6 +26,9 @@ enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
 #elif TRACE_BLOCK
        BLOCK_ADD, BLOCK_REMOVE, BLOCK_SUBMIT, BLOCK_STRATEGY, BLOCK_BIODONE,
        BLOCK_DONE, BLOCK_CHECK,
+#elif TRACE_VOLUME
+       V_ADD, V_INIT, V_MAKE, V_FIND, V_RUN, V_READ, V_STRATEGY, V_BIODONE, V_DONE, V_CHECK,
+       V_DROP, V_REMOVE,
 #endif
 #define TRACE_LABEL "M18-TRACE"
 #else
@@ -57,6 +60,36 @@ static void observe_block(size_t id)
 }
 #endif
 
+#if TRACE_VOLUME
+static void observe_volume(size_t id)
+{
+    static size_t next = V_ADD;
+    static unsigned last_find;
+    if (id < V_ADD || id == V_FIND) return;
+    unsigned worker = points[WORK].hits;
+    if (id == V_ADD) {
+        if (next != V_ADD || worker) ++missed;
+        if (points[V_ADD].hits == 2) next = V_INIT;
+    } else if (id == V_RUN) {
+        if (next != V_FIND || worker != 1 || points[V_FIND].hits < 2) ++missed;
+        next = V_READ;
+    } else if (id >= V_READ && id <= V_DONE) {
+        if (next != id || worker != 1) ++missed;
+        if (id == V_READ) last_find = points[V_FIND].hits;
+        if (id == V_STRATEGY && points[V_FIND].hits <= last_find) ++missed;
+        next = id == V_DONE ? V_READ : id + 1;
+    } else if (id == V_CHECK) {
+        if (next != V_READ || worker != 2 || !points[V_DONE].hits) ++missed;
+        next = V_DROP;
+    } else {
+        if (next != id || worker != (id < V_RUN ? 0u : 2u)) ++missed;
+        if (id == V_DROP) last_find = points[V_FIND].hits;
+        if (id == V_REMOVE && points[V_FIND].hits <= last_find) ++missed;
+        next = id + 1;
+    }
+}
+#endif
+
 static void observe(unsigned core, void *arg)
 {
     if (core != 7) return;
@@ -84,6 +117,8 @@ static void observe(unsigned core, void *arg)
     }
 #elif TRACE_BLOCK
     observe_block(id);
+#elif TRACE_VOLUME
+    observe_volume(id);
 #endif
     if (id == EXIT) active = 0;
 }

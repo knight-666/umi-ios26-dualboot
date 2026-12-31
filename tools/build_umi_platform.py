@@ -135,7 +135,9 @@ def instrument_scheduler(data, *, m17=False, m18=False):
 
 
 def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14=False, m15=False,
-          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False):
+          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+    if volume_probe and not (paired and m18 and not disk_probe and not block_probe):
+        raise ValueError("volume probe requires its own --paired --m18 build")
     if block_probe and not (paired and m18 and not disk_probe):
         raise ValueError("block probe requires a separate --paired --m18 build")
     if disk_probe and not (paired and m18):
@@ -156,10 +158,11 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
         compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
         compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines",
                           virt=virt, paired=paired, disk_probe=disk_probe, block_probe=block_probe,
+                          volume_probe=volume_probe,
                           m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
-        if block_probe:
+        if block_probe or volume_probe:
             compile_component(tmp, ROOT / "kernel/umi26_block.c", tree, inc, "memdev",
-                              paired=True, m18=True, block_probe=True)
+                              paired=True, m18=True, block_probe=block_probe, volume_probe=volume_probe)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
                               virt=virt, paired=paired, m16=m16 and name == "umi26_early.c",
@@ -202,7 +205,7 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
                 if names(base) != names(tmp / "IOService.o"):
                     raise ValueError("IOService symbol dependencies changed")
         out.mkdir()
-        if block_probe:
+        if block_probe or volume_probe:
             shutil.copyfile(tmp / "umi26_block.o", out / "umi26_block.o")
         if m16 or m17 or m18:
             shutil.copyfile(tmp / "startup.o", out / "startup.o")
@@ -234,11 +237,15 @@ if __name__ == "__main__":
     probe.add_argument("--m13", action="store_true",
                         help="read GIC and timer after stage 4, optionally with --paired")
     storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--volume-probe", action="store_true",
+                         help="early devfs and FAT12 via BSD in a separate --paired --m18 build")
     storage.add_argument("--block-probe", action="store_true",
                          help="BSD block device in a separate --paired --m18 build")
     storage.add_argument("--disk-probe", action="store_true",
                         help="synthetic disk workers, only with --paired --m18")
     args = parser.parse_args()
+    if args.volume_probe and not (args.paired and args.m18):
+        parser.error("--volume-probe requires --paired --m18")
     if args.block_probe and not (args.paired and args.m18):
         parser.error("--block-probe requires --paired --m18")
     if args.disk_probe and not (args.paired and args.m18):
@@ -247,4 +254,4 @@ if __name__ == "__main__":
         parser.error("--m13 through --m18 can only be combined with --paired")
     build(args.tree.resolve(), args.alioth.resolve(), args.output,
           args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18,
-          disk_probe=args.disk_probe, block_probe=args.block_probe)
+          disk_probe=args.disk_probe, block_probe=args.block_probe, volume_probe=args.volume_probe)

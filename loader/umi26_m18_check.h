@@ -12,7 +12,15 @@
 #else
 #define M18_STEP (M18_RATE / 4)
 #endif
-#define M18_MINIMUM (M18_TOTAL * 2 * M18_STEP)
+#ifdef UMI26_VOLUME_PROBE
+#if !defined(UMI26_M12_VIRT) || !defined(M18_SHORT)
+#error "FAT timing applies only to the short virtual volume trial"
+#endif
+#define M18_INITIAL_STEP (M18_RATE / 4)
+#else
+#define M18_INITIAL_STEP M18_STEP
+#endif
+#define M18_MINIMUM (2 * M18_INITIAL_STEP + (M18_TOTAL - 1) * 2 * M18_STEP)
 #define M18_BUDGET (M18_MINIMUM + 30 * M18_RATE)
 
 struct m18_stats {
@@ -23,12 +31,13 @@ struct m18_stats {
 static int m18_accept(struct m18_stats *s, const uint64_t *r, unsigned index,
                       uint64_t started, uint64_t now)
 {
+    uint64_t step = index ? M18_STEP : M18_INITIAL_STEP;
     uint64_t order = index & 1 ? 0x21 : 0x12;
     uint64_t switches = r[7] & 0xffffffffULL;
     if (index != s->accepted || index >= M18_TOTAL || r[0] != index + 1 ||
         r[1] < started || r[1] > now || (index && r[1] < s->end) ||
-        r[2] < M18_STEP || r[2] >= 2 * M18_STEP ||
-        r[3] < 2 * M18_STEP || r[3] > r[4] || r[4] >= 2 * M18_RATE ||
+        r[2] < step || r[2] >= 2 * step ||
+        r[3] < 2 * step || r[3] > r[4] || r[4] >= 2 * M18_RATE ||
         r[4] > now - r[1] || !r[5] || r[5] != r[6] ||
         r[5] > 0xffffffffULL - s->irq || r[7] >> 32 != order ||
         !switches || switches > 0xffffffffULL - s->switches) return 0;
@@ -37,8 +46,8 @@ static int m18_accept(struct m18_stats *s, const uint64_t *r, unsigned index,
     s->end = r[1] + r[4];
     s->irq += r[5];
     s->switches += switches;
-    if (s->max_late < r[2] - M18_STEP) s->max_late = r[2] - M18_STEP;
-    if (s->max_late < r[3] - 2 * M18_STEP) s->max_late = r[3] - 2 * M18_STEP;
+    if (s->max_late < r[2] - step) s->max_late = r[2] - step;
+    if (s->max_late < r[3] - 2 * step) s->max_late = r[3] - 2 * step;
     return 1;
 }
 

@@ -1,0 +1,123 @@
+/* QEMU-only early devfs backing tree, before the /dev mount or VFS startup.
+ * Included by the isolated BSD test driver. No vnode or pathname syscall. */
+#if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
+#error "Only the virtual volume profile may create a test node"
+#endif
+#define VOLUME_NODE "umi26test0"
+_Static_assert(UMI26_FAT_SECTOR == UMI26_BLOCK_SIZE && UMI26_BLOCKS == 16, "FAT geometry");
+static struct {
+    void *handle;
+    dev_t device;
+    unsigned mode, status, length, sum, ran, checked;
+    uint8_t file[PAD + UMI26_FAT_LENGTH + PAD];
+} volume;
+
+/* Keep the lock while examining backing entries. Only the scalar device
+ * number escapes. No internal directory pointer is kept after removal. */
+static int volume_lookup(int present, dev_t *found)
+{
+    if (!dev_root || !dev_root->de_dnp) return 0;
+    DEVFS_LOCK();
+    devdirent_t *link = dev_findname(dev_root->de_dnp, VOLUME_NODE);
+    int ok = !link;
+    if (present) {
+        devnode_t *n = link ? link->de_dnp : NULL;
+        ok = n && link == volume.handle && n->dn_type == DEV_BDEV &&
+            n->dn_uid == 0 && n->dn_gid == 0 && (n->dn_mode & 0777) == 0400 &&
+            n->dn_typeinfo.dev == run.dev;
+        if (ok && found) *found = n->dn_typeinfo.dev;
+    }
+    DEVFS_UNLOCK();
+    return ok;
+}
+
+static int volume_create(void)
+{
+    if (dev_root || devfs_sinit() || !volume_lookup(0, NULL)) return 0;
+    volume.handle = devfs_make_node(run.dev, DEVFS_BLOCK, 0, 0, 0400, VOLUME_NODE);
+    return volume.handle && volume_lookup(1, &volume.device);
+}
+
+static void volume_remove(void)
+{
+    if (!volume.handle) {
+        fail(20);
+        return;
+    }
+    devfs_remove(volume.handle);
+    volume.handle = NULL;
+    if (!volume_lookup(0, NULL) || !volume.checked) fail(21);
+}
+
+__attribute__((noinline)) int
+umi26_volume_read_sector(unsigned lba, uint8_t *dst)
+{
+    /* The FAT reader chooses the two data sectors from the cluster chain. */
+    unsigned i = run.sent;
+    dev_t dev;
+    if (!dst || !run.opened || run.finished || i >= run.target || lba >= UMI26_BLOCKS ||
+        (i < 4 ? lba != i : lba < 4) || run.done != i || run.checks != i || !ready() ||
+        !volume_lookup(1, &dev) || dev != volume.device) return 1;
+    memset(output, FILL, sizeof(output));
+    memset(&request, 0, sizeof(request));
+    request.b_lflags = BL_BUSY;
+    request.b_dev = dev;
+    buf_setflags(&request, B_RAW | B_READ);
+    buf_setblkno(&request, lba);
+    buf_setsize(&request, UMI26_BLOCK_SIZE);
+    buf_setcount(&request, UMI26_BLOCK_SIZE);
+    buf_setdataptr(&request, (uintptr_t)(output + PAD));
+    if (buf_setcallback(&request, umi26_block_done, &run)) return 1;
+    ++run.sent;
+    bdevsw[major(dev)].d_strategy(&request);
+    if (run.error || run.sent != run.done || run.sent != run.strategies ||
+        !(request.b_flags & B_DONE) || (request.b_flags & B_ERROR) ||
+        buf_error(&request) || buf_resid(&request) || buf_count(&request) != UMI26_BLOCK_SIZE ||
+        buf_device(&request) != dev || buf_blkno(&request) != lba) return 1;
+    for (unsigned n = 0; n < sizeof(output); ++n) {
+        unsigned off = n - PAD;
+        uint8_t expected = off < UMI26_BLOCK_SIZE ? media[lba * UMI26_BLOCK_SIZE + off] : FILL;
+        if (output[n] != expected) return 1;
+    }
+    memcpy(dst, output + PAD, UMI26_BLOCK_SIZE);
+    request.b_lflags = 0;
+    run.bytes += UMI26_BLOCK_SIZE;
+    ++run.good;
+    ++run.checks;
+    return 0;
+}
+
+__attribute__((noinline)) void
+umi26_volume_run(unsigned i)
+{
+    if (i || volume.ran || run.finished || !run.opened) {
+        fail(22);
+        return;
+    }
+    volume.ran = 1;
+    memset(volume.file, FILL, sizeof(volume.file));
+    volume.status = umi26_fat_read(umi26_volume_read_sector, volume.file + PAD,
+                                    UMI26_FAT_LENGTH, &volume.length);
+}
+
+__attribute__((noinline)) void
+umi26_volume_check(unsigned i)
+{
+    unsigned wanted = volume.mode == 2 ? 0 : volume.mode;
+    unsigned length = wanted ? 0 : UMI26_FAT_LENGTH;
+    if (i || !volume.ran || volume.checked || volume.status != wanted ||
+        volume.length != length || run.checks != run.target || !volume_lookup(1, NULL)) {
+        fail(23);
+        return;
+    }
+    for (unsigned n = 0; n < sizeof(volume.file); ++n) {
+        unsigned off = n - PAD;
+        uint8_t expected = off < length ? 'A' + off % 26 : FILL;
+        if (volume.file[n] != expected) {
+            fail(24);
+            return;
+        }
+        if (off < length) volume.sum += volume.file[n];
+    }
+    volume.checked = 1;
+}

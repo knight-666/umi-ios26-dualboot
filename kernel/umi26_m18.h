@@ -9,8 +9,13 @@
 #include "umi26_block.h"
 static unsigned m18_block_trials;
 #define M18_IO_TRIALS m18_block_trials
+#ifdef UMI26_VOLUME_PROBE
+#define m18_io_submit umi26_volume_run
+#define m18_io_check umi26_volume_check
+#else
 #define m18_io_submit umi26_block_submit
 #define m18_io_check umi26_block_check
+#endif
 #endif
 #define M18_ROUNDS 600u
 #define M18_HZ 19200000ULL
@@ -107,12 +112,21 @@ umi26_m18_after_spllo(void)
     if (mode != 2 && mode != 5 && mode != 6) umi26_m18_off(15);
     umi26_disk_init(mode == 5 ? 1 : mode == 6 ? 2 : 0);
 #elif defined(UMI26_BLOCK_PROBE)
+#ifdef UMI26_VOLUME_PROBE
+    if (mode != 2 && mode != 8 && mode != 9) umi26_m18_off(15);
+#else
     if (mode != 2 && mode != 7) umi26_m18_off(15);
-    m18_block_trials = umi26_block_init(mode == 7);
+#endif
+    m18_block_trials = umi26_block_init((unsigned)mode);
 #endif
 #endif
     unsigned status = 0;
     for (unsigned i = 0; i < M18_ROUNDS; ++i) {
+#ifdef UMI26_VOLUME_PROBE
+        /* The first worker reads up to six sectors on the first dispatch.
+         * Use the normal M18 spacing for that pair, then the QEMU short rate. */
+        m18_step = i ? M18_HZ / 40 : M18_HZ / 4;
+#endif
         unsigned first = i & 1, second = first ^ 1;
         m18_index = i;
         m16_flags = 7;
@@ -170,7 +184,12 @@ umi26_m18_after_spllo(void)
             status = 26;
             break;
         }
+#ifdef UMI26_VOLUME_PROBE
+        uint64_t minimum = M18_HZ / 2 + (M18_ROUNDS - 1) * (M18_HZ / 20);
+        if (m18_begin + duration - m16_start >= minimum + 25 * M18_HZ) {
+#else
         if (m18_begin + duration - m16_start >= M18_ROUNDS * 2 * m18_step + 25 * M18_HZ) {
+#endif
             status = 28;
             break;
         }

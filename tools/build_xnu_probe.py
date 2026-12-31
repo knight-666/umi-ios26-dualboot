@@ -87,13 +87,16 @@ def compile_board(tmp, src, tree, common=False):
 
 
 def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, disk_probe=False, block_probe=False,
-                      m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
+                      volume_probe=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Compile a board component using only the selected UMI object's macros."""
-    if block_probe and not (paired and m18 and not disk_probe and
+    if volume_probe and block_probe:
+        raise ValueError("choose one block probe or volume probe")
+    block_driver = block_probe or volume_probe
+    if block_driver and not (paired and m18 and not disk_probe and
                             (src.name, template) in (("umi26_irq.c", "machine_routines"),
                                                      ("umi26_block.c", "memdev"))):
         raise ValueError("block probe requires the paired M18 scheduler and BSD driver")
-    if not block_probe and (src.name == "umi26_block.c" or template == "memdev"):
+    if not block_driver and (src.name == "umi26_block.c" or template == "memdev"):
         raise ValueError("BSD disk unit requires block probe")
     if disk_probe and not (paired and m18 and src.name == "umi26_irq.c"):
         raise ValueError("disk probe is only for the paired M18 scheduler")
@@ -162,8 +165,10 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M15=1")
     if m16:
         macros.append("-DUMI26_M16=1")
-    if block_probe:
+    if block_driver:
         macros.append("-DUMI26_BLOCK_PROBE=1")
+    if volume_probe:
+        macros.append("-DUMI26_VOLUME_PROBE=1")
     if disk_probe:
         macros.append("-DUMI26_DISK_PROBE=1")
     if m18:

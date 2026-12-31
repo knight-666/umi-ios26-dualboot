@@ -19,7 +19,15 @@
 #define FILL 0xa5u
 #define BLOCK_MAGIC 0x214b4c42494d55ULL
 
+#ifdef UMI26_VOLUME_PROBE
+#include <os/refcnt.h>
+#include <miscfs/devfs/devfs.h>
+#include <miscfs/devfs/devfsdefs.h>
+#include "umi26_fat12.h"
+volatile uint64_t umi26_volume_result[8] __attribute__((aligned(128)));
+#else
 volatile uint64_t umi26_block_result[8] __attribute__((aligned(128)));
+#endif
 static uint8_t media[UMI26_DISK_BYTES] __attribute__((aligned(16384)));
 static uint8_t output[UMI26_DISK_BYTES + 2 * PAD] __attribute__((aligned(128)));
 static struct buf request;
@@ -136,15 +144,25 @@ static int geometry(const struct bdevsw *entry)
         entry->d_dump() == EROFS;
 }
 
-unsigned umi26_block_init(unsigned stop_early)
+#ifdef UMI26_VOLUME_PROBE
+#include "umi26_volume.h"
+#endif
+
+unsigned umi26_block_init(unsigned mode)
 {
     run.slot = -1;
-    run.target = stop_early ? 1 : ALL_REQUESTS;
+#ifdef UMI26_VOLUME_PROBE
+    volume.mode = mode;
+    run.target = mode == 8 ? 3 : mode == 9 ? 4 : 6;
+    umi26_fat_seed(media, mode);
+#else
+    run.target = mode == 7 ? 1 : ALL_REQUESTS;
     for (unsigned b = 0; b < UMI26_BLOCKS; ++b) {
         uint8_t *p = media + b * UMI26_BLOCK_SIZE;
         for (unsigned j = 0; j < UMI26_BLOCK_SIZE; ++j)
             p[j] = j < 4 ? (uint8_t)(b >> (8 * j)) : (uint8_t)(b * 71 + j - 4);
     }
+#endif
     /* Only claim a vacant slot in the ARM64 user driver range. */
     for (int n = 8; n <= 15; ++n) {
         if (bdevsw_isfree(n) == n) {
@@ -157,7 +175,12 @@ unsigned umi26_block_init(unsigned stop_early)
     run.flags |= 1;
     if (bdevsw_add(run.slot, &ops) != -1 || bdevsw_isfree(run.slot) != -1 || !ready()) goto abort;
     run.flags |= 2;
+#ifdef UMI26_VOLUME_PROBE
+    if (!volume_create()) goto abort;
+    const struct bdevsw *entry = &bdevsw[major(volume.device)];
+#else
     const struct bdevsw *entry = &bdevsw[major(run.dev)];
+#endif
     if (entry->d_open(run.dev, FWRITE, S_IFBLK, NULL) != EROFS ||
         entry->d_open(run.dev, FREAD | FWRITE, S_IFBLK, NULL) != EROFS ||
         entry->d_open(run.dev + 1, FREAD, S_IFBLK, NULL) != ENXIO || run.opened) goto abort;
@@ -167,13 +190,18 @@ unsigned umi26_block_init(unsigned stop_early)
     run.flags |= 8;
     if (!geometry(entry)) goto abort;
     run.flags |= 16;
+#ifdef UMI26_VOLUME_PROBE
+    return 1; /* one worker pair issues and verifies the whole transaction */
+#else
     return run.target;
+#endif
 abort:
     fail(11);
     umi26_block_finish();
     return 0;
 }
 
+#ifndef UMI26_VOLUME_PROBE
 __attribute__((noinline)) void
 umi26_block_submit(unsigned i)
 {
@@ -264,6 +292,8 @@ umi26_block_check(unsigned i)
     request.b_lflags = 0;
 }
 
+#endif
+
 static void publish_line(const volatile void *p)
 {
     __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"(p) : "memory");
@@ -277,9 +307,22 @@ void umi26_block_finish(void)
         run.strategies == run.target && run.good + run.rejected == run.target) run.flags |= 32;
     if (ready() && run.opened && !bdevsw[run.slot].d_close(run.dev, FREAD, S_IFBLK, NULL) &&
         !run.opened) run.flags |= 64;
+#ifdef UMI26_VOLUME_PROBE
+    volume_remove();
+#endif
     if (run.slot >= 8 && run.slot <= 15 && bdevsw_remove(run.slot, &ops) == run.slot &&
         bdevsw_isfree(run.slot) == run.slot) run.flags |= 128;
     if (run.flags != 255) fail(19);
+#ifdef UMI26_VOLUME_PROBE
+    volatile uint64_t *r = umi26_volume_result;
+    r[1] = run.error ? run.error : volume.status;
+    r[2] = run.flags;
+    r[3] = run.strategies;
+    r[4] = run.done;
+    r[5] = run.bytes;
+    r[6] = volume.length;
+    r[7] = volume.sum;
+#else
     volatile uint64_t *r = umi26_block_result;
     r[1] = run.error ? run.error : run.target == 1 ? 7 : 0;
     r[2] = run.flags;
@@ -288,7 +331,12 @@ void umi26_block_finish(void)
     r[5] = run.rejected;
     r[6] = run.bytes;
     r[7] = run.done;
+#endif
     for (unsigned j = 0; j < 8; j += 2) publish_line(r + j);
+#ifdef UMI26_VOLUME_PROBE
+    r[0] = 0x21534656494d55ULL;
+#else
     r[0] = BLOCK_MAGIC;
+#endif
     publish_line(r);
 }
