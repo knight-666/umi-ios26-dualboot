@@ -1,5 +1,8 @@
 /* One logical CPU. Two independent thread-call groups exchange a fresh
  * cookie each round. Only the second worker can wake the waiting thread. */
+#ifdef UMI26_DISK_PROBE
+#include "umi26_disk_probe.h"
+#endif
 #define M18_ROUNDS 600u
 #define M18_HZ 19200000ULL
 #define M18_TIMEOUT (2 * M18_HZ)
@@ -18,6 +21,13 @@ umi26_m18_worker(thread_call_param_t token, thread_call_param_t cookie)
     thread_t worker = current_thread();
     bool context = worker && worker != m16_boot && current_processor()->active_thread == worker &&
         !ml_at_interrupt_context() && ml_get_interrupts_enabled();
+#ifdef UMI26_DISK_PROBE
+    /* Finish the read before publishing the first worker's cookie.
+     * Both disk operations must run with interrupts enabled. */
+    if (context && i < DISK_TRIALS && lane == (i & 1) && m16_flags == 15 &&
+        token == &m18_lane[lane] && cookie == &m18_cookies[i][lane])
+        umi26_disk_read(i);
+#endif
     /* IRQ masking serializes these few stores on our single XNU CPU.
      * Never call the scheduler or acquire a lock in this section. */
     __asm__ volatile("msr DAIFSet, #2\n\tisb" ::: "memory");
@@ -42,6 +52,9 @@ umi26_m18_worker(thread_call_param_t token, thread_call_param_t cookie)
         }
     }
     __asm__ volatile("msr DAIFClr, #2\n\tisb" ::: "memory");
+#ifdef UMI26_DISK_PROBE
+    if (wake && i < DISK_TRIALS) umi26_disk_check(i);
+#endif
     if (wake && thread_wakeup((event_t)&m16_event) == KERN_SUCCESS) m16_flags |= 32;
 }
 
@@ -81,6 +94,10 @@ umi26_m18_after_spllo(void)
 #ifdef UMI26_QEMU_PAIRED
     uint64_t mode = umi26_m18_sample[7];
     if (mode) m18_step /= 10;
+#ifdef UMI26_DISK_PROBE
+    if (mode != 2 && mode != 5 && mode != 6) umi26_m18_off(15);
+    umi26_disk_init(mode == 5 ? 1 : mode == 6 ? 2 : 0);
+#endif
 #endif
     unsigned status = 0;
     for (unsigned i = 0; i < M18_ROUNDS; ++i) {
@@ -147,6 +164,9 @@ umi26_m18_after_spllo(void)
         }
         m18_publish(i, duration, irq, clocks, after - before);
     }
+#ifdef UMI26_DISK_PROBE
+    if (!status) umi26_disk_finish();
+#endif
     bool freed_a = thread_call_free(work[0]);
     bool freed_b = thread_call_free(work[1]);
     umi26_m18_off(freed_a && freed_b ? status : 15);

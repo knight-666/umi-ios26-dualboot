@@ -21,6 +21,9 @@ extern uint64_t qemu_plugin_insn_vaddr(const Insn *);
 enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
 #if TRACE_M18
        HANDOFF,
+#if TRACE_DISK
+       DISK_READ, DISK_CHECK,
+#endif
 #define TRACE_LABEL "M18-TRACE"
 #else
 #define TRACE_LABEL "M17-TRACE"
@@ -49,6 +52,14 @@ static void observe(unsigned core, void *arg)
         if (!switched) ++missed;
         switched = 0;
     }
+#if TRACE_DISK
+    /* Require read, check, read, check on the first 306 worker entries.
+     * Missing, duplicated or reordered calls cannot pass just by count. */
+    if (id == DISK_READ || id == DISK_CHECK) {
+        unsigned n = points[DISK_READ].hits + points[DISK_CHECK].hits;
+        if (n != points[WORK].hits || id != (n & 1 ? DISK_READ : DISK_CHECK)) ++missed;
+    }
+#endif
     if (id == EXIT) active = 0;
 }
 

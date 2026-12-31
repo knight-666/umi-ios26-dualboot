@@ -86,9 +86,11 @@ def compile_board(tmp, src, tree, common=False):
     compile_component(tmp, src, tree, board_dir, src.stem)
 
 
-def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False,
+def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, disk_probe=False,
                       m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Compile a board component using only the selected UMI object's macros."""
+    if disk_probe and not (paired and m18 and src.name == "umi26_irq.c"):
+        raise ValueError("disk probe is only for the paired M18 scheduler")
     if m12 and (virt or paired or src.name not in ("umi26_irq.c", "umi26_live.c")):
         raise ValueError("M12 applies only to the UMI stage-four exit and progress reader")
     if m13 and (virt or m12 or src.name not in ("umi26_irq.c", "umi26_live.c")):
@@ -153,6 +155,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M15=1")
     if m16:
         macros.append("-DUMI26_M16=1")
+    if disk_probe:
+        macros.append("-DUMI26_DISK_PROBE=1")
     if m18:
         macros.append("-DUMI26_M18=1")
     if m17:

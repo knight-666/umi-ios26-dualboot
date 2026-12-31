@@ -40,6 +40,17 @@ static int observed_start, injected;
 static uint64_t observed_m16[8];
 static int scheduler_started;
 #endif
+#if defined(UMI26_DISK_PROBE) != defined(M12_DISK)
+#error "Disk observer and staged kernel disagree"
+#endif
+#ifdef UMI26_DISK_PROBE
+#if !defined(UMI26_M18) || !M12_VIRTUAL || (SCHED_MODE != 2 && SCHED_MODE != 5 && SCHED_MODE != 6)
+#error "The synthetic disk requires a virtual M18 disk trial"
+#endif
+static uint64_t disk_result[8];
+static unsigned disk_running, disk_off_count;
+static void observe_disk(void);
+#endif
 static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t argument)
 {
 #if defined(M14_MASK_TIMER) || defined(M15_MASK_THIRD) || defined(M16_LATE_CALL) || defined(SCHED_MODE)
@@ -103,9 +114,34 @@ static int64_t psci_call(uint64_t op, uint64_t core, uint64_t entry, uint64_t ar
         for (unsigned i = 0; i < 8; ++i) observed_m16[i] = sample[i];
     }
 #endif
+#ifdef UMI26_DISK_PROBE
+    /* Capture once during the production watcher's second OFF observation.
+     * A later query from efi_main must never reread the released window. */
+    if (op == 0xc4000003 && !x0) disk_running = 1;
+    if (op == 0xc4000004 && disk_running) {
+        disk_off_count = x0 == 1 ? disk_off_count + 1 : 0;
+        if (disk_off_count == 2) {
+            disk_running = 0;
+            observe_disk();
+        }
+    }
+#endif
     return (int64_t)x0;
 }
 #include "umi26_m12.h"
+
+#ifdef UMI26_DISK_PROBE
+_Static_assert(M12_IN(M12_DISK, 128) && !(M12_DISK & 127) &&
+    (M12_DISK + 64 <= M12_SAMPLE || M12_SAMPLE + 64 <= M12_DISK) &&
+    (M12_DISK + 64 <= M12_ROUNDS || M12_ROUNDS + SCHED_TOTAL * 64 <= M12_DISK),
+    "Invalid virtual disk result range");
+static void observe_disk(void)
+{
+    m8_sync(M12_DISK, 64, 1);
+    const volatile uint64_t *record = (const volatile uint64_t *)M12_DISK;
+    for (unsigned i = 0; i < 8; ++i) disk_result[i] = record[i];
+}
+#endif
 
 efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 {
@@ -122,6 +158,10 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     st->con_out->output_string(st->con_out, L"SCHED WATCHDOG 360\r\n");
 #endif
     umi26_m12_once(st->bs);
+#ifdef UMI26_DISK_PROBE
+    disk_running = 0;
+    if (!umi26_memory_result && disk_off_count != 2) umi26_memory_result = 15;
+#endif
 #ifdef M12_SIMULATE_STALLED_EXIT
     /* A held kernel may still use the window. Releasing it is a test failure. */
     if (m12_state() != 0 || umi26_memory_owner(st->bs, 1)) umi26_memory_result = 15;
@@ -159,6 +199,20 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
         for (unsigned k = 0; k < 16; ++k)
             detail[7 + 17*j + k] = hex[(fields[j] >> (4 * (15 - k))) & 15];
     st->con_out->output_string(st->con_out, detail);
+#ifdef UMI26_DISK_PROBE
+    char16 disk_line[4 + 8 * 17 + 3];
+    for (unsigned j = 0; j < 4; ++j) disk_line[j] = L"DISK"[j];
+    unsigned pos = 4;
+    for (unsigned j = 0; j < 8; ++j) {
+        disk_line[pos++] = ' ';
+        for (unsigned n = 16; n; --n)
+            disk_line[pos++] = hex[(disk_result[j] >> (4 * (n - 1))) & 15];
+    }
+    disk_line[pos++] = '\r';
+    disk_line[pos++] = '\n';
+    disk_line[pos] = 0;
+    st->con_out->output_string(st->con_out, disk_line);
+#endif
 #elif defined(UMI26_M16)
     if ((umi26_memory_result == 0 || umi26_memory_result == 26) &&
         (m12_state() != 1 || umi26_memory_owner(st->bs, EfiConventionalMemory)))

@@ -19,14 +19,17 @@ TRACE_POINTS = ("_umi26_m17_after_spllo", "_umi26_m17_worker", "_umi26_m17_off",
                 "_rtclock_intr", "_trust_cache_runtime_init", "_bsd_init", "_panic")
 
 
-def trace_points(m18):
+def trace_points(m18, disk_probe=False):
+    if disk_probe and not m18:
+        raise ValueError("disk tracing requires M18")
     if not m18:
         return TRACE_POINTS
-    return tuple(p.replace("_m17_", "_m18_") for p in TRACE_POINTS) + ("_machine_stack_handoff",)
+    targets = tuple(p.replace("_m17_", "_m18_") for p in TRACE_POINTS) + ("_machine_stack_handoff",)
+    return targets + ("_umi26_disk_read", "_umi26_disk_check") if disk_probe else targets
 
 
-def trace_plugin(folder, kernel, qemu, nm, m18=False):
-    targets = trace_points(m18)
+def trace_plugin(folder, kernel, qemu, nm, m18=False, disk_probe=False):
+    targets = trace_points(m18, disk_probe)
     version = subprocess.check_output([qemu, "--version"], text=True)
     if not version.startswith("QEMU emulator version 8.2."):
         raise ValueError("the optional instruction counter requires QEMU 8.2")
@@ -45,12 +48,13 @@ def trace_plugin(folder, kernel, qemu, nm, m18=False):
     (folder / "targets.h").write_text("".join(
         f'{{"{name}", {symbols[name]:#x}ULL, 0}},\n' for name in targets))
     subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I.",
-                    f"-DTRACE_M18={int(m18)}", "-o", "trace.so", ROOT / "tests/umi26_tcg_m17.c"], cwd=folder, check=True)
+                    f"-DTRACE_M18={int(m18)}", f"-DTRACE_DISK={int(disk_probe)}",
+                    "-o", "trace.so", ROOT / "tests/umi26_tcg_m17.c"], cwd=folder, check=True)
     return ["-plugin", "./trace.so"]
 
 
-def check_trace(output, irq, m18=False):
-    targets = trace_points(m18)
+def check_trace(output, irq, m18=False, disk_probe=False):
+    targets = trace_points(m18, disk_probe)
     label = "M18" if m18 else "M17"
     records = re.findall(rf"^{label}-TRACE (\w+) ([0-9]+)$", output.decode(errors="replace"), re.M)
     counts = {key: int(value) for key, value in records}
@@ -62,10 +66,29 @@ def check_trace(output, irq, m18=False):
     if m18:
         expected += (None,)
         switches += counts["_machine_stack_handoff"]
+    if disk_probe:
+        expected += (153, 153)
     if (any(n is not None and counts[k] != n for k, n in zip(targets, expected)) or
             switches < calls or counts["missed"] or counts["_rtclock_intr"] < irq):
         raise ValueError(f"unexpected scheduler execution counts: {counts}")
     return counts
+
+
+def disk_record(output, mode):
+    """Require one complete and independent disk record, including all negative cases."""
+    lines = re.findall(rb"^DISK ([^\r\n]*)\r", output, re.M)
+    if len(lines) != 1 or not re.fullmatch(rb"[0-9A-F]{16}( [0-9A-F]{16}){7}", lines[0]):
+        raise ValueError("missing or ambiguous disk record")
+    values = tuple(int(v, 16) for v in lines[0].split())
+    total = 4096 * sum(n * (17 - n) for n in range(1, 17))
+    expected = {
+        2: (0, 136, 17, total, 153, 153, 0),
+        5: (1, 135, 17, total - 4096, 153, 153, 1),
+        6: (2, 136, 16, total, 153, 153, 139),
+    }
+    if mode not in expected or values != (0x214b534944494d55, *expected[mode]):
+        raise ValueError(f"disk result disagrees with test case {mode}: {values}")
+    return values[1:]
 
 
 def scheduler_record(output, expected):
@@ -118,8 +141,10 @@ def sustained_record(output, expected, soak, m18=False):
 
 
 def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False, m16=False,
-          m17=False, soak=False, trace_workers=False, m18=False):
-    if trace_workers and not ((m17 or m18) and (quick or soak)):
+          m17=False, soak=False, trace_workers=False, m18=False, disk_probe=False):
+    if disk_probe and (not m18 or soak):
+        raise ValueError("disk probe requires the short paired M18 profile")
+    if trace_workers and not ((m17 or m18) and (quick or soak or disk_probe)):
         raise ValueError("trace a single scheduler case using --quick or --soak")
     if soak and not (m17 or m18):
         raise ValueError("soak is only supported by M17 and M18 paired images")
@@ -127,8 +152,9 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
         folder = Path(tmp)
         (folder / "efi.h").write_bytes(pinned(umi / "devices/xiaomi-mi-10/loader/efi.h"))
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
-        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
-        plugin = trace_plugin(folder, kernel, qemu, nm, m18) if trace_workers else []
+        stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16,
+              m17=m17, m18=m18, disk_probe=disk_probe)
+        plugin = trace_plugin(folder, kernel, qemu, nm, m18, disk_probe) if trace_workers else []
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -172,11 +198,17 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                           ("6G", 0xa1000000, b"28-6-007"), ("2G", 0xa1000000, b"02-0-000"),
                           ("6G", 0x140000000, b"02-0-000"), ("6G", 0xa1000000, b"20-0-000"),
                           ("6G", 0xa1000000, b"27-6-600")]
+        disk_modes = (2, 5, 6)
+        if disk_probe:
+            compiler.append("-DUMI26_DISK_PROBE")
+            cases = [("6G", 0xa1000000, b"00-6-600")] * len(disk_modes)
         faults = iter((1, 3))
-        for size, base, expected in cases[:1] if quick else cases:
+        for index, (size, base, expected) in enumerate(cases[:1] if quick else cases):
             (folder / "seed.bin").write_bytes(os.urandom(256))
             flags = ["-DM12_NO_RNG"] if expected.startswith(b"20-0") else []
-            if m18 and not soak and expected.endswith(b"-600"):
+            if disk_probe:
+                flags.append(f"-DSCHED_MODE={disk_modes[index]}")
+            elif m18 and not soak and expected.endswith(b"-600"):
                 flags.append("-DSCHED_MODE=2")
             if expected == b"26-6-007":
                 flags.append(f"-DSCHED_MODE={next(faults)}")
@@ -230,8 +262,11 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                 values = sustained_record(run.stdout, expected, soak, m18)
                 print("duration, monitored, IRQ, boot switches, max lateness (19.2 MHz ticks):",
                       *values, *flags, flush=True)
+                if disk_probe:
+                    print("Disk status, reads, rejects, bytes, read calls, checks, first error:",
+                          *disk_record(run.stdout, disk_modes[index]), flush=True)
                 if plugin:
-                    print("Execution counts", check_trace(run.stderr, values[2], m18), flush=True)
+                    print("Execution counts", check_trace(run.stderr, values[2], m18, disk_probe), flush=True)
             print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, {profile.decode()} {expected.decode()}", flush=True)
 
 
@@ -244,6 +279,8 @@ if __name__ == "__main__":
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--quick", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--disk-probe", action="store_true",
+                        help="paired M18 synthetic disk, including failures unless --quick")
     parser.add_argument("--trace-workers", action="store_true", help="count actual worker entries on QEMU 8.2")
     parser.add_argument("--soak", action="store_true", help="five-minute M17 or M18 QEMU test")
     mode.add_argument("--m18", action="store_true", help="600 pairs of alternating XNU worker calls")
@@ -254,4 +291,4 @@ if __name__ == "__main__":
     mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
     probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15, opts.m16,
-          opts.m17, opts.soak, opts.trace_workers, opts.m18)
+          opts.m17, opts.soak, opts.trace_workers, opts.m18, opts.disk_probe)

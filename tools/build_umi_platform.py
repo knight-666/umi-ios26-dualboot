@@ -135,7 +135,9 @@ def instrument_scheduler(data, *, m17=False, m18=False):
 
 
 def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14=False, m15=False,
-          m16=False, m17=False, m18=False):
+          m16=False, m17=False, m18=False, disk_probe=False):
+    if disk_probe and not (paired and m18):
+        raise ValueError("disk probe requires --paired --m18")
     if sum((virt, m12, m13, m14, m15, m16, m17, m18)) > 1 or (paired and (virt or m12)):
         raise ValueError("choose one diagnostic exit profile")
     with tempfile.TemporaryDirectory() as directory:
@@ -151,7 +153,8 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
             (tree / "osfmk/arm64/machine_routines.c").read_bytes()))
         compile_component(tmp, inc / "machine_routines.c", tree, inc, "machine_routines", virt=virt)
         compile_component(tmp, ROOT / "kernel/umi26_irq.c", tree, inc, "machine_routines",
-                          virt=virt, paired=paired, m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
+                          virt=virt, paired=paired, disk_probe=disk_probe,
+                          m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
                               virt=virt, paired=paired, m16=m16 and name == "umi26_early.c",
@@ -223,8 +226,12 @@ if __name__ == "__main__":
                        help="one virtual timer interrupt on CPU 7, optionally with --paired")
     probe.add_argument("--m13", action="store_true",
                         help="read GIC and timer after stage 4, optionally with --paired")
+    parser.add_argument("--disk-probe", action="store_true",
+                        help="synthetic disk workers, only with --paired --m18")
     args = parser.parse_args()
+    if args.disk_probe and not (args.paired and args.m18):
+        parser.error("--disk-probe requires --paired --m18")
     if (args.m13 or args.m14 or args.m15 or args.m16 or args.m17 or args.m18) and (args.virt_irq or args.m12):
         parser.error("--m13 through --m18 can only be combined with --paired")
     build(args.tree.resolve(), args.alioth.resolve(), args.output,
-          args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18)
+          args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18, disk_probe=args.disk_probe)
