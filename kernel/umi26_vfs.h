@@ -1,4 +1,4 @@
-/* QEMU-only dispatch test. These private mount/vnode records live for this
+/* QEMU-only dispatch test. The default private mount/vnode records live for this
  * boot only. They never enter the system mount list, name cache, vnode
  * allocator or reference-counting APIs. No namei or user credential checks. */
 #if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
@@ -19,6 +19,14 @@ static struct umi26_fat tree;
 #define fixture_range umi26_fat_range
 #define fixture_unmount umi26_fat_unmount
 #endif
+#ifdef UMI26_ROOT_PROBE
+static int test_paths(vfs_context_t ctx);
+static int test_read_fs(void *);
+static int test_unsupported(void *);
+#include "umi26_root.h"
+#define FIXTURE_FILE root_nodes[UMI26_FILE]
+#else
+#define FIXTURE_FILE (&test_file)
 static struct mount test_mount;
 static struct vnode test_root, test_dir, test_file;
 static int (*test_ops[128])(void *);
@@ -72,13 +80,26 @@ static int test_lookup_fs(void *raw)
     return 0;
 }
 
+#endif
+
 static int test_read_fs(void *raw)
 {
     struct vnop_read_args *a = raw;
     uio_t u = a->a_uio;
     if (a->a_desc != &vnop_read_desc || a->a_context != vfs_context_kernel() ||
-        a->a_vp != &test_file || !u || uio_isuserspace(u) || uio_rw(u) != UIO_READ ||
+        !u || uio_isuserspace(u) || uio_rw(u) != UIO_READ ||
         uio_offset(u) < 0 || uio_resid(u) < 0) return EINVAL;
+#ifdef UMI26_ROOT_PROBE
+    unsigned id = root_id(a->a_vp);
+    if (id < UMI26_FILE) return EINVAL;
+    unsigned slot = id - UMI26_FILE + 1;
+    if (tree.opened != slot) {
+        tree.loaded = 0;
+        tree.opened = slot;
+    }
+#else
+    if (a->a_vp != FIXTURE_FILE) return EINVAL;
+#endif
     if (vfs_fsprivate(a->a_vp->v_mount) != &tree) return ENXIO;
     const uint8_t *src;
     unsigned n;
@@ -96,6 +117,7 @@ static int test_unsupported(void *raw)
     return ENOTSUP;
 }
 
+#ifndef UMI26_ROOT_PROBE
 /* Private absolute path, bounded components. VFS_ROOT resolves the mount,
  * VNOP_LOOKUP resolves each name. The disk reader never receives a path. */
 static int test_path(char *path, vnode_t *out, vfs_context_t ctx)
@@ -126,6 +148,8 @@ static int test_path(char *path, vnode_t *out, vfs_context_t ctx)
     return 0;
 }
 
+#endif
+
 static int test_range(vnode_t node, unsigned offset, unsigned want, unsigned expected,
                       vfs_context_t ctx)
 {
@@ -133,12 +157,36 @@ static int test_range(vnode_t node, unsigned offset, unsigned want, unsigned exp
     if (offset > UMI26_FAT_LENGTH || want > UMI26_FAT_LENGTH + PAD - offset ||
         expected > want) return 0;
     uio_t u = uio_createwithbuffer(1, offset, UIO_SYSSPACE, UIO_READ, storage, sizeof(storage));
-    if (!u || uio_addiov(u, (user_addr_t)(uintptr_t)(volume.file + PAD + offset), want) ||
+    uint8_t *dest = volume.file;
+#ifdef UMI26_ROOT_SIBLING
+    if (node != FIXTURE_FILE) {
+        if (offset > UMI26_AP_BLOCK || want > UMI26_AP_BLOCK - offset) return 0;
+        dest = volume.sibling;
+    }
+#endif
+    if (!u || uio_addiov(u, (user_addr_t)(uintptr_t)(dest + PAD + offset), want) ||
         VNOP_READ(node, u, 0, ctx) || uio_resid(u) != want - expected ||
         uio_offset(u) != offset + expected) return 0;
     volume.length += expected;
     return 1;
 }
+
+#ifdef UMI26_ROOT_SIBLING
+/* Hold INIT's I/O reference across the lookup and full read of ALPHA.
+ * Resume INIT without looking it up again. The read cache must switch. */
+__attribute__((noinline)) int
+umi26_root_sibling(vnode_t first, vfs_context_t ctx)
+{
+    char path[] = "/SYS/ALPHA.TXT";
+    vnode_t other = NULL;
+    if (test_path(path, &other, ctx)) return 0;
+    int ok = first != other && root_id(first) == UMI26_FILE &&
+        root_id(other) == UMI26_FILE + 1 && root_size(root_id(first)) == UMI26_FAT_LENGTH &&
+        root_size(root_id(other)) == UMI26_AP_BLOCK &&
+        test_range(other, 0, UMI26_AP_BLOCK, UMI26_AP_BLOCK, ctx);
+    return !vnode_put(other) && ok;
+}
+#endif
 
 static int test_paths(vfs_context_t ctx)
 {
@@ -158,13 +206,22 @@ static int test_paths(vfs_context_t ctx)
         test_path(missing, &node, ctx) != ENOENT || node) return 0;
     int rc = test_path(valid, &node, ctx);
     if (volume.mode == 9) return rc == ELOOP && !node && volume.status == 9;
-    if (rc || node != &test_file) return 0;
+    if (rc || node != FIXTURE_FILE) return 0;
     /* Start the second read six bytes before a filesystem block
      * boundary. It must leave 16 bytes of residual, then return EOF. */
-    return test_range(node, 0, 4090, 4090, ctx) && test_range(node, 4090, 926, 910, ctx)
+    int ok = test_range(node, 0, 4090, 4090, ctx)
+#ifdef UMI26_ROOT_SIBLING
+        && umi26_root_sibling(node, ctx)
+#endif
+        && test_range(node, 4090, 926, 910, ctx)
         && test_range(node, 5000, 1, 0, ctx);
+#ifdef UMI26_ROOT_PROBE
+    if (vnode_put(node)) return 0;
+#endif
+    return ok;
 }
 
+#ifndef UMI26_ROOT_PROBE
 static int volume_dispatch(void)
 {
     static const struct vfsops ops = {
@@ -208,3 +265,4 @@ static int volume_dispatch(void)
     mount_lock_destroy(&test_mount);
     return ok;
 }
+#endif

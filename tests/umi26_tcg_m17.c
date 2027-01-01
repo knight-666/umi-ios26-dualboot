@@ -26,6 +26,8 @@ enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
 #elif TRACE_BLOCK
        BLOCK_ADD, BLOCK_REMOVE, BLOCK_SUBMIT, BLOCK_STRATEGY, BLOCK_BIODONE,
        BLOCK_DONE, BLOCK_CHECK,
+#elif TRACE_ROOT
+       ROOT_LAST = HANDOFF + TRACE_ROOT,
 #elif TRACE_VOLUME
        V_ADD, V_INIT, V_MAKE, V_FIND, V_RUN, V_READ, V_STRATEGY, V_BIODONE, V_DONE, V_CHECK,
        V_DROP, V_REMOVE, F_OPS, F_MOUNT, F_PRIVATE, F_ROOT, F_LOOKUP, F_READ, F_MOVE, F_UNMOUNT,
@@ -60,7 +62,11 @@ static void observe_block(size_t id)
 }
 #endif
 
-#if TRACE_VOLUME
+#if TRACE_ROOT
+/* Keep ordering evidence in the host. Never print or read guest memory. */
+static struct { unsigned worker; size_t id; } root_log[256];
+static size_t root_used;
+#elif TRACE_VOLUME
 static void observe_volume(size_t id)
 {
     static size_t next = V_ADD;
@@ -144,6 +150,13 @@ static void observe(unsigned core, void *arg)
     }
 #elif TRACE_BLOCK
     observe_block(id);
+#elif TRACE_ROOT
+    if (id > HANDOFF) {
+        if (root_used < sizeof(root_log) / sizeof(root_log[0])) {
+            root_log[root_used].worker = points[WORK].hits;
+            root_log[root_used++].id = id;
+        } else ++missed;
+    }
 #elif TRACE_VOLUME
     observe_volume(id);
 #endif
@@ -165,6 +178,10 @@ static void translate(uint64_t id, TB *tb)
 static void done(uint64_t id, void *arg)
 {
     (void)id; (void)arg;
+#if TRACE_ROOT
+    for (size_t i = 0; i < root_used; ++i)
+        fprintf(stderr, "ROOT-ORDER %u %s\n", root_log[i].worker, points[root_log[i].id].name);
+#endif
     for (unsigned i = 0; i < NPOINTS; ++i)
         fprintf(stderr, TRACE_LABEL " %s %u\n", points[i].name, points[i].hits);
     fprintf(stderr, TRACE_LABEL " missed %u\n", missed);

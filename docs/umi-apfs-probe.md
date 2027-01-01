@@ -74,8 +74,36 @@ for name in direct combined; do
 done
 ```
 
+## 三级文件树
+
+在电脑上用同一生成工具创建更大的合成盘。20 个不同父目录下各有一个同名的 `DATA` 目录，每个目录有 100 个文件。文件名和内容包含序号，读到另一个目录的文件也能发现。以下命令接着上文执行，保持 `tree.apfs` 这个文件名。
+
+```sh
+export UMI26_TEST_APFS_TREE="$work/large/tree.apfs"
+(
+    set -e
+    umask 022
+    mkdir "$work/large"
+    cd "$work/large"
+    python3 - <<'PY'
+from pathlib import Path
+for i in range(2000):
+    p = Path("root") / f"D{i // 100:02d}" / "DATA" / f"F{i:04d}.TXT"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(f"file {i:04d}\n".encode("ascii") * 450)
+PY
+    python3 "$MKAPFS" -o tree.apfs TEST=root
+)
+python3 tools/inspect_apfs.py "$UMI26_TEST_APFS_TREE" --check-tree
+python3 -m unittest discover -s tests -p 'test_apfs*.py'
+```
+
+这张盘有 4,522 个 4 KiB 块。卷对象映射有两层，文件系统树有三层、155 个节点和 8,084 条叶记录。电脑端顺着目录查找并逐字节核对了 2,000 个文件，共 9,000,000 字节。另用上文的独立读取工具抽查序号 0、99、100、759、1500 和 1999，内容一致。
+
+解析器根据 [Apple 的 B 树格式说明](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf)分别处理根节点和子节点，先查对象映射再定位文件树。对支持的多层布局，逐层核对分支首键、键顺序、事务号、记录范围、节点和叶记录总数。限制为每棵树最多 8 层、4,096 个节点和 131,072 条叶记录，单次打开最多读取 64 MiB。[测试](../tests/test_apfs_multilevel.py)覆盖重复或越界的子节点、损坏的校验和、分支顺序和层级错误，以及父目录错误的同名路径。该工具没有验证启动所需的系统卷认证。
+
 ## 距离正常启动还缺什么
 
 内核侧仅接受固定几何、单个检查点、单层树、一个目录和一至两个小文件。只处理未加密、未密封、没有压缩的测试布局。电脑端识别更多布局不代表内核也支持。元数据校验也不能代替系统信任验证。
 
-测试发生在 `bsd_init` 之前，使用私有的挂载结构和文件节点，路径由测试代码拆分。还需完成[信任服务](ram-trust.md)、正常 BSD 初始化、系统分配的文件节点和全局路径解析，才能验证 `vfs_mountroot`。本实验没有验证手机的真实闪存、iOS 系统卷或用户态启动。
+上面的私有挂载测试由测试代码拆分路径。后续[独立的根挂载测试](umi-bsd-root.md)已在虚拟机里通过 `vfs_mountroot` 挂载小盘，由系统分配节点并用 `namei` 解析路径。两者都发生在 `bsd_init` 之前。还需完成[信任服务](ram-trust.md)、正常 BSD 初始化和全局根目录交接。本实验没有验证手机的真实闪存、iOS 系统卷或用户态启动。

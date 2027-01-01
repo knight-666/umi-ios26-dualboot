@@ -159,7 +159,9 @@ def stage_apfs_fixture(path, inc):
 
 def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14=False, m15=False,
           m16=False, m17=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False,
-          apfs_fixture=None):
+          apfs_fixture=None, root_probe=False):
+    if root_probe and apfs_fixture is None:
+        raise ValueError("root probe requires a pinned APFS volume")
     if apfs_fixture is not None and not volume_probe:
         raise ValueError("APFS fixture requires --volume-probe")
     if volume_probe and not (paired and m18 and not disk_probe and not block_probe):
@@ -191,7 +193,7 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
         if block_probe or volume_probe:
             compile_component(tmp, ROOT / "kernel/umi26_block.c", tree, inc, "memdev",
                               paired=True, m18=True, block_probe=block_probe, volume_probe=volume_probe,
-                              apfs_fixture=apfs_fixture is not None)
+                              apfs_fixture=apfs_fixture is not None, root_probe=root_probe)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
                               virt=virt, paired=paired, m16=m16 and name == "umi26_early.c",
@@ -266,6 +268,7 @@ if __name__ == "__main__":
     probe.add_argument("--m13", action="store_true",
                         help="read GIC and timer after stage 4, optionally with --paired")
     storage = parser.add_mutually_exclusive_group()
+    parser.add_argument("--root-probe", action="store_true", help="isolated BSD root mount with --apfs-fixture")
     parser.add_argument("--apfs-fixture", type=Path,
                         help="use the pinned synthetic probe.apfs with --paired --m18 --volume-probe")
     storage.add_argument("--volume-probe", action="store_true",
@@ -286,4 +289,4 @@ if __name__ == "__main__":
     build(args.tree.resolve(), args.alioth.resolve(), args.output,
           args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18,
           disk_probe=args.disk_probe, block_probe=args.block_probe, volume_probe=args.volume_probe,
-          apfs_fixture=args.apfs_fixture)
+          apfs_fixture=args.apfs_fixture, root_probe=args.root_probe)

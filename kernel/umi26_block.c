@@ -77,20 +77,48 @@ static int block_close(dev_t dev, int flags, int type, struct proc *p)
     return 0;
 }
 
+#ifdef UMI26_ROOT_PROBE
+static uint32_t logical_size = UMI26_BLOCK_SIZE, geometry_changes;
+#endif
+
 static int block_size(dev_t dev)
 {
+#ifdef UMI26_ROOT_PROBE
+    return run.opened && dev == run.dev ? (int)logical_size : 0;
+#else
     return run.opened && dev == run.dev ? UMI26_BLOCK_SIZE : 0;
+#endif
 }
 
 static int block_ioctl(dev_t dev, u_long cmd, caddr_t data, int flags, struct proc *p)
 {
     (void)p;
     if (!run.opened || dev != run.dev) return ENXIO;
+#ifdef UMI26_ROOT_PROBE
+    /* spec_open temporarily counts logical 512-byte units, then restores
+     * the original block size. No data write or reformat is involved. */
+    if (cmd == DKIOCSETBLOCKSIZE) {
+        if (!data || flags != FWRITE || run.sent || geometry_changes >= 2) return EINVAL;
+        uint32_t requested = *(uint32_t *)data;
+        if (requested != (geometry_changes ? UMI26_BLOCK_SIZE : 512)) return EINVAL;
+        ++geometry_changes;
+        logical_size = requested;
+        return 0;
+    }
+    if (flags != FREAD && flags != 0) return EROFS;
+#else
     if (flags != FREAD) return EROFS;
+#endif
     if (!data) return EINVAL;
     switch (cmd) {
+#ifdef UMI26_ROOT_PROBE
+    case DKIOCGETBLOCKSIZE: *(uint32_t *)data = logical_size; break;
+    case DKIOCGETBLOCKCOUNT: *(uint64_t *)data = UMI26_DISK_BYTES / logical_size; break;
+#else
     case DKIOCGETBLOCKSIZE: *(uint32_t *)data = UMI26_BLOCK_SIZE; break;
     case DKIOCGETBLOCKCOUNT: *(uint64_t *)data = UMI26_BLOCKS; break;
+
+#endif
     case DKIOCISWRITABLE: *(uint32_t *)data = 0; break;
     default: return ENOTTY;
     }
@@ -124,6 +152,9 @@ umi26_block_strategy(buf_t bp)
     int error = 0;
     if (!run.opened || buf_device(bp) != run.dev) error = ENXIO;
     else if (!(buf_flags(bp) & B_READ)) error = EROFS;
+#ifdef UMI26_ROOT_PROBE
+    else if (logical_size != UMI26_BLOCK_SIZE || geometry_changes != 2) error = EINVAL;
+#endif
     else if (first < 0 || !length || length % UMI26_BLOCK_SIZE ||
              buf_size(bp) > sizeof(output) - 2 * PAD || length > buf_size(bp) ||
              buf_dataptr(bp) != (uintptr_t)(output + PAD)) error = EINVAL;
@@ -170,6 +201,9 @@ unsigned umi26_block_init(unsigned mode)
     volume.mode = mode;
 #ifdef UMI26_APFS_FIXTURE
     run.target = mode == 8 ? 2 : mode == 9 ? 19 : 21;
+#if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
+    if (mode == 2) run.target += 3; /* sibling, then reload both original blocks */
+#endif
     /* Corrupt a byte in the checkpoint map or filesystem tree before open. */
     if (mode == 8 || mode == 9) media[(mode == 8 ? 1 : 66) * UMI26_BLOCK_SIZE + 123] ^= 1;
 #else
@@ -211,6 +245,10 @@ unsigned umi26_block_init(unsigned mode)
     run.flags |= 8;
     if (!geometry(entry)) goto abort;
     run.flags |= 16;
+#ifdef UMI26_ROOT_PROBE
+    /* bdevvp owns the next read-only open during vfs_mountroot. */
+    if (entry->d_close(run.dev, FREAD, S_IFBLK, NULL) || run.opened) goto abort;
+#endif
 #ifdef UMI26_VOLUME_PROBE
     return 1; /* one worker pair issues and verifies the whole transaction */
 #else
@@ -326,6 +364,11 @@ void umi26_block_finish(void)
     run.finished = 1;
     if (run.sent == run.target && run.done == run.target && run.checks == run.target &&
         run.strategies == run.target && run.good + run.rejected == run.target) run.flags |= 32;
+#ifdef UMI26_ROOT_PROBE
+    /* Never detach a root device. The disposable VM owns it until poweroff. */
+    if (ready() && run.opened && volume.checked && volume_lookup(1, NULL)) run.flags |= 64;
+    if (root_finish()) run.flags |= 128;
+#else
     if (ready() && run.opened && !bdevsw[run.slot].d_close(run.dev, FREAD, S_IFBLK, NULL) &&
         !run.opened) run.flags |= 64;
 #ifdef UMI26_VOLUME_PROBE
@@ -333,6 +376,7 @@ void umi26_block_finish(void)
 #endif
     if (run.slot >= 8 && run.slot <= 15 && bdevsw_remove(run.slot, &ops) == run.slot &&
         bdevsw_isfree(run.slot) == run.slot) run.flags |= 128;
+#endif
     if (run.flags != 255) fail(19);
 #ifdef UMI26_VOLUME_PROBE
     volatile uint64_t *r = umi26_volume_result;
@@ -355,7 +399,11 @@ void umi26_block_finish(void)
 #endif
     for (unsigned j = 0; j < 8; j += 2) publish_line(r + j);
 #ifdef UMI26_VOLUME_PROBE
+#ifdef UMI26_ROOT_PROBE
+    r[0] = 0x21544f4f52494d55ULL;
+#else
     r[0] = 0x21534656494d55ULL;
+#endif
 #else
     r[0] = BLOCK_MAGIC;
 #endif

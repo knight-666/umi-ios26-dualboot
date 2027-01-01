@@ -1,7 +1,7 @@
 """Read small APFS v2 test containers and optionally verify a known file.
 
-Only raw regular files, contiguous checkpoint areas, single-block objects
-and single-leaf trees. The default check ends at the root directory inode.
+Only raw regular files, contiguous checkpoint areas and single-block objects.
+The default check walks bounded trees and verifies the root directory inode.
 No decryption, operating system mounts, repair or boot tests.
 Layout: https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf
 """
@@ -15,6 +15,9 @@ import struct
 NX = 0x80000001
 PHYSICAL = 0x40000000
 READ_LIMIT = 64 << 20
+MAX_HEIGHT = 8
+MAX_NODES = 4096
+MAX_KEYS = 131072
 
 
 def check(condition, message):
@@ -45,23 +48,23 @@ def check_object(block, oid, kind, subtype, max_xid):
     return xid
 
 
-def leaf_records(block, fixed):
-    """Decode offsets relative to the key area and the end of the values."""
+def node_records(block, fixed, root, expected_level):
+    """Decode a node. Only roots reserve a footer after the value area."""
     flags, level, count, start, size = struct.unpack_from("<HHIHH", block, 32)
     stride = 4 if fixed else 8
-    check(level == 0 and flags == (7 if fixed else 3), "expected a single-leaf B-tree")
-    node_size, ks, vs, _, _, keys, nodes = struct.unpack_from("<IIIIIQQ", block, len(block)-36)
-    check(node_size == len(block) and nodes == 1 and count == keys and
-          (ks, vs) == ((16, 16) if fixed else (0, 0)), "invalid B-tree footer")
+    expected_flags = int(root) | (2 if not level else 0) | (4 if fixed else 0)
+    check(level == expected_level and flags == expected_flags, "invalid B-tree level or flags")
     table = 56 + start
-    base, end = table + size, len(block) - 40
+    base, end = table + size, len(block) - (40 if root else 0)
     check(base <= end and 0 < count * stride <= size, "invalid B-tree table")
     spans, pairs = [], []
     for pos in range(table, table + count * stride, stride):
         if fixed:
             ko, vo = struct.unpack_from("<HH", block, pos)
+            ks, vs = 16, 8 if level else 16
         else:
             ko, ks, vo, vs = struct.unpack_from("<HHHH", block, pos)
+        check(not level or vs == 8, "invalid B-tree child reference")
         k, v = base + ko, end - vo
         check(ks >= 8 and vs > 0 and k + ks <= end and base <= v and v + vs <= end,
               "invalid B-tree record bounds")
@@ -72,17 +75,72 @@ def leaf_records(block, fixed):
     return pairs
 
 
+def fs_order(key, features):
+    """Compare the supported multi-level filesystem's keys in disk order."""
+    number = u64(key, 0)
+    oid, kind = number & ((1 << 60) - 1), number >> 60
+    if kind in (3, 6):
+        check(len(key) == 8, "bad inode or stream key")
+        return oid, kind
+    if kind == 8:
+        check(len(key) == 16, "bad extent key")
+        return oid, kind, u64(key, 8)
+    if kind == 9:
+        start = 12 if features & 9 else 10
+        check(len(key) >= start + 2 and not key[-1], "bad directory key")
+        encoded = int.from_bytes(key[8:start], "little")
+        length = encoded & 0x3ff if start == 12 else encoded
+        check(length == len(key) - start, "bad directory key length")
+        return oid, kind, encoded >> 10 if start == 12 else 0, key[start:-1]
+    raise ValueError("unsupported multi-level filesystem record")
+
+
+def walk_tree(root, fixed, fetch_child, features=0):
+    """Read a complete bounded tree, validating separators and parent/child levels."""
+    flags, size, ks, vs, _, _, keys, nodes = struct.unpack_from("<6IQQ", root, len(root)-40)
+    level, = struct.unpack_from("<H", root, 34)
+    check(level < MAX_HEIGHT and 0 < nodes <= MAX_NODES and 0 < keys <= MAX_KEYS and
+          flags == (0x10 if fixed else 0x40) and size == len(root) and
+          (ks, vs) == ((16, 16) if fixed else (0, 0)), "invalid B-tree footer")
+    seen = {u64(root, 8)}
+    records = []
+    last = None
+
+    def visit(node, depth, separator):
+        nonlocal last
+        pairs = node_records(node, fixed, separator is None, depth)
+        if separator is not None:
+            check(separator == pairs[0][0], "B-tree separator mismatch")
+        if not depth:
+            check(len(records) + len(pairs) <= keys, "too many B-tree keys")
+            if not fixed and level:
+                for key, _ in pairs:
+                    order = fs_order(key, features)
+                    check(last is None or last < order, "unordered filesystem keys")
+                    last = order
+            records.extend(pairs)
+            return
+        for key, reference in pairs:
+            child = u64(reference, 0)
+            check(child and child not in seen and len(seen) < nodes, "invalid or repeated B-tree child")
+            seen.add(child)
+            block = fetch_child(child)
+            check(u64(block, 16) <= u64(node, 16), "B-tree child from a future transaction")
+            visit(block, depth - 1, key)
+
+    visit(root, level, None)
+    check(len(records) == keys and len(seen) == nodes, "inconsistent B-tree totals")
+    return records
+
+
 def record_key(kind, oid):
     return struct.pack("<Q", (kind << 60) | oid)
 
 
-def find_child(records, features, parent, name):
+def find_child(records, features, name):
     """The small trees are scanned by name, never by a hash match alone."""
-    prefix = record_key(9, parent)
     matches = []
-    for key, value in records.items():
-        if not key.startswith(prefix):
-            continue
+    for key, value in records:
         start = 12 if features & 9 else 10
         check(len(key) >= start + 2, "truncated directory key")
         length = int.from_bytes(key[8:start], "little")
@@ -210,9 +268,14 @@ class Container:
         root = u64(om, 48)
         node = self.block(root)
         version = check_object(node, root, PHYSICAL | 2, 11, xid)
+        def physical_child(child):
+            block = self.block(child)
+            check_object(block, child, PHYSICAL | 3, 11, version)
+            return block
+
         objects = {}
         previous = (0, 0)
-        for k, v in leaf_records(node, fixed=True):
+        for k, v in walk_tree(node, True, physical_child):
             oid, tx = struct.unpack("<QQ", k)
             check(oid and 0 < tx <= version and (oid, tx) > previous, "invalid object map keys")
             previous = oid, tx
@@ -234,14 +297,27 @@ class Container:
         check(u64(vol, 264) & 0x9 == 1, "encrypted volume unsupported")
         check(u64(vol, 56) & ~0x9 == 0, "sealed or unsupported volume features")
         check(struct.unpack_from("<I", vol, 116)[0] == 2, "unsupported root tree type")
-        tree = self.resolve(self.object_map(u64(vol, 128)), u64(vol, 136), 2, 14)
-        records = leaf_records(tree, fixed=False)
+        volume_map = self.object_map(u64(vol, 128))
+        tree = self.resolve(volume_map, u64(vol, 136), 2, 14)
+        records = walk_tree(tree, False, lambda child: self.resolve(volume_map, child, 3, 14),
+                            u64(vol, 56))
         roots = [v for k, v in records if k == struct.pack("<Q", (3 << 60) | 2)]
         check(len(roots) == 1 and len(roots[0]) >= 92 and u64(roots[0], 0) == 1 and
               stat.S_ISDIR(struct.unpack_from("<H", roots[0], 80)[0]), "invalid root directory inode")
-        check(len(dict(records)) == len(records), "duplicate filesystem keys")
-        self.trees[index] = (u64(vol, 56), dict(records))
-        return {"slot": index, "root_inode": 2, "tree_records": len(records)}
+        mapping = dict(records)
+        check(len(mapping) == len(records), "duplicate filesystem keys")
+        # Index extents and directory records by record type and owner. Names
+        # that hash alike still have to be compared in the directory scan.
+        groups = {}
+        for key, value in records:
+            if key[7] >> 4 in (8, 9):
+                groups.setdefault(key[:8], []).append((key, value))
+        self.trees[index] = (u64(vol, 56), mapping, groups)
+        report = {"slot": index, "root_inode": 2, "tree_records": len(records)}
+        if u64(tree, self.size - 8) > 1:
+            report.update(tree_nodes=u64(tree, self.size - 8),
+                          tree_height=1 + struct.unpack_from("<H", tree, 34)[0])
+        return report
 
     def read_file(self, path, slot=0):
         """Restricted to nonempty plain files in small synthetic volumes."""
@@ -250,10 +326,10 @@ class Container:
         names = path[1:].encode("ascii").split(b"/")
         check(len(names) <= 32 and all(0 < len(n) <= 255 and n not in (b".", b"..") and
               b"\x00" not in n for n in names), "invalid path component")
-        features, records = self.trees[slot]
+        features, records, groups = self.trees[slot]
         parent, visited = 2, {2}
         for i, name in enumerate(names):
-            oid, kind = find_child(records, features, parent, name)
+            oid, kind = find_child(groups.get(record_key(9, parent), ()), features, name)
             check(2 < oid < 1 << 60 and oid not in visited, "directory cycle or invalid inode")
             visited.add(oid)
             inode = records.get(record_key(3, oid), b"")
@@ -271,10 +347,9 @@ class Container:
         size, allocated = stream_size(inode, self.size)
         check(records.get(record_key(6, oid)) == struct.pack("<I", 1), "shared or missing stream")
         extents = []
-        for key, value in records.items():
-            if key.startswith(record_key(8, oid)):
-                check(len(key) == 16 and len(value) == 24, "malformed extent")
-                extents.append((u64(key, 8), *struct.unpack("<QQQ", value)))
+        for key, value in groups.get(record_key(8, oid), ()):
+            check(len(key) == 16 and len(value) == 24, "malformed extent")
+            extents.append((u64(key, 8), *struct.unpack("<QQQ", value)))
         blocks, seen = [], set()
         for logical, length, start, crypto in sorted(extents):
             check(logical == len(blocks)*self.size and 0 < length <= allocated - logical and
@@ -297,14 +372,19 @@ class Container:
         check(1 <= limit <= 100 and not any(slots[limit:]) and ids and len(ids) == len(set(ids)),
               "invalid volume slots")
         objects = self.object_map(u64(nx, 160))
+        try:
+            volumes = [self.volume(objects, i, o) for i, o in enumerate(slots) if o]
+        except (OSError, ValueError):
+            self.trees.clear()
+            raise
         return {"scope": "root-inode-metadata-only", "block_size": self.size,
                 "block_count": self.count, "checkpoint_xid": self.xid,
                 "skipped_bad_nx_checksums": self.bad_superblocks,
-                "volumes": [self.volume(objects, i, o) for i, o in enumerate(slots) if o]}
+                "volumes": volumes}
 
 
-def inspect_apfs(path, check_umi=False, check_alternate=False):
-    check(not (check_umi and check_alternate), "select one test layout")
+def inspect_apfs(path, check_umi=False, check_alternate=False, check_tree=False):
+    check(sum((check_umi, check_alternate, check_tree)) <= 1, "select one test layout")
     path = Path(path)
     check(path.is_file(), "expected a regular file")
     with path.open("rb") as source:
@@ -312,6 +392,13 @@ def inspect_apfs(path, check_umi=False, check_alternate=False):
         check(stat.S_ISREG(info.st_mode), "expected a regular file")
         container = Container(source, info.st_size)
         result = container.report()
+        if check_tree:
+            check(result["volumes"][0].get("tree_height") == 3, "expected the three-level test tree")
+            for i in range(2000):
+                name = f"/D{i // 100:02d}/DATA/F{i:04d}.TXT"
+                expected = f"file {i:04d}\n".encode("ascii") * 450
+                check(container.read_file(name) == expected, "test tree file differs")
+            result.update(scope="verified-test-tree", files_checked=2000, file_bytes=9000000)
         if check_umi or check_alternate:
             name = "/SYS/INIT" if check_alternate else "/BOOT/UMI26.TXT"
             data = container.read_file(name)
@@ -331,9 +418,12 @@ def main():
                          help="verify the generated /BOOT/UMI26.TXT on volume 0")
     fixture.add_argument("--check-alternate", action="store_true",
                          help="verify /SYS/INIT and its sibling ALPHA.TXT on volume 0")
+    fixture.add_argument("--check-tree", action="store_true",
+                         help="verify all 2000 files in the generated three-level tree")
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect_apfs(args.image, args.check_umi, args.check_alternate), indent=2))
+        print(json.dumps(inspect_apfs(args.image, args.check_umi, args.check_alternate, args.check_tree),
+                         indent=2))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

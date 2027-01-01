@@ -1,4 +1,4 @@
-/* QEMU-only early devfs tree and private VFS dispatch before bsd_init. */
+/* QEMU-only devfs tree and private or root VFS dispatch before bsd_init. */
 #if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
 #error "Only the virtual volume profile may create a test node"
 #endif
@@ -9,6 +9,10 @@ static struct {
     dev_t device;
     unsigned mode, status, length, sum, ran, checked;
     uint8_t file[PAD + UMI26_FAT_LENGTH + PAD];
+#if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
+#define UMI26_ROOT_SIBLING 1
+    uint8_t sibling[PAD + UMI26_AP_BLOCK + PAD];
+#endif
 } volume;
 
 /* Keep the lock while examining backing entries. Only the scalar device
@@ -30,9 +34,17 @@ static int volume_lookup(int present, dev_t *found)
     return ok;
 }
 
+#ifdef UMI26_ROOT_PROBE
+int umi26_volume_root_init(void);
+#endif
+
 static int volume_create(void)
 {
+#ifdef UMI26_ROOT_PROBE
+    if (!umi26_volume_root_init() || !volume_lookup(0, NULL)) return 0;
+#else
     if (dev_root || devfs_sinit() || !volume_lookup(0, NULL)) return 0;
+#endif
     volume.handle = devfs_make_node(run.dev, DEVFS_BLOCK, 0, 0, 0400, VOLUME_NODE);
     return volume.handle && volume_lookup(1, &volume.device);
 }
@@ -57,7 +69,11 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
     if (!dst || !run.opened || run.finished || i >= run.target || lba >= UMI26_STORED_BLOCKS ||
 #ifdef UMI26_APFS_FIXTURE
         (i < 19 && lba != (i < 13 ? i : i + 48)) ||
+#ifdef UMI26_ROOT_SIBLING
+        (i >= 19 && lba != (i == 21 ? 91 : 92 + (i - 19) % 3)) ||
+#else
         (i >= 19 && lba < 91) ||
+#endif
 #else
         (i < 4 ? lba != i : lba < 4) ||
 #endif
@@ -97,12 +113,19 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
 __attribute__((noinline)) void
 umi26_volume_run(unsigned i)
 {
+#ifdef UMI26_ROOT_PROBE
+    if (i || volume.ran || run.finished || run.opened) {
+#else
     if (i || volume.ran || run.finished || !run.opened) {
+#endif
         fail(22);
         return;
     }
     volume.ran = 1;
     memset(volume.file, FILL, sizeof(volume.file));
+#ifdef UMI26_ROOT_SIBLING
+    memset(volume.sibling, FILL, sizeof(volume.sibling));
+#endif
     if (!volume_dispatch()) fail(25);
 }
 
@@ -115,8 +138,21 @@ umi26_volume_check(unsigned i)
     unsigned wanted = volume.mode == 2 ? 0 : volume.mode;
 #endif
     unsigned length = wanted ? 0 : UMI26_FAT_LENGTH;
+    unsigned total = length;
+#ifdef UMI26_ROOT_SIBLING
+    unsigned other = wanted ? 0 : UMI26_AP_BLOCK;
+    total += other;
+    for (unsigned n = 0; n < sizeof(volume.sibling); ++n) {
+        unsigned off = n - PAD;
+        if (volume.sibling[n] != (off < other ? 'X' : FILL)) {
+            fail(24);
+            return;
+        }
+        if (off < other) volume.sum += volume.sibling[n];
+    }
+#endif
     if (i || !volume.ran || volume.checked || volume.status != wanted ||
-        volume.length != length || run.checks != run.target || !volume_lookup(1, NULL)) {
+        volume.length != total || run.checks != run.target || !volume_lookup(1, NULL)) {
         fail(23);
         return;
     }
