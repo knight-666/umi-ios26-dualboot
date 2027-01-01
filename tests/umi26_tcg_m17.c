@@ -28,7 +28,7 @@ enum { BEGIN, WORK, EXIT, SWITCH, ENTER, CANCEL, CLOCK, TRUST, BSD, PANIC,
        BLOCK_DONE, BLOCK_CHECK,
 #elif TRACE_VOLUME
        V_ADD, V_INIT, V_MAKE, V_FIND, V_RUN, V_READ, V_STRATEGY, V_BIODONE, V_DONE, V_CHECK,
-       V_DROP, V_REMOVE,
+       V_DROP, V_REMOVE, F_OPS, F_MOUNT, F_PRIVATE, F_ROOT, F_LOOKUP, F_READ, F_MOVE, F_UNMOUNT,
 #endif
 #define TRACE_LABEL "M18-TRACE"
 #else
@@ -67,6 +67,19 @@ static void observe_volume(size_t id)
     static unsigned last_find;
     if (id < V_ADD || id == V_FIND) return;
     unsigned worker = points[WORK].hits;
+    /* Check the dispatch sequence independently from the sector callbacks.
+     * The last ROOT request checks that the unmounted tree is gone. */
+    static const unsigned sequence[] = {F_OPS, F_MOUNT, F_PRIVATE, F_ROOT, F_LOOKUP,
+        F_ROOT, F_LOOKUP, F_LOOKUP, F_ROOT, F_LOOKUP, F_LOOKUP,
+        F_READ, F_MOVE, F_READ, F_MOVE, F_READ, F_UNMOUNT, F_PRIVATE, F_ROOT};
+    static unsigned step;
+    if (id >= F_OPS) {
+        if (step == 11 && id == F_UNMOUNT) step = 16; /* cyclic chain */
+        if (step >= sizeof(sequence) / sizeof(sequence[0]) || id != sequence[step] ||
+            worker != 1 || next != V_READ) ++missed;
+        ++step;
+        return;
+    }
     if (id == V_ADD) {
         if (next != V_ADD || worker) ++missed;
         if (points[V_ADD].hits == 2) next = V_INIT;
@@ -75,11 +88,25 @@ static void observe_volume(size_t id)
         next = V_READ;
     } else if (id >= V_READ && id <= V_DONE) {
         if (next != id || worker != 1) ++missed;
-        if (id == V_READ) last_find = points[V_FIND].hits;
+        if (id == V_READ) {
+            unsigned request = points[V_READ].hits;
+#if TRACE_APFS
+            if (step != (request <= 19 ? 2u : 12u)) ++missed;
+#else
+            if (step != (request <= 4 ? 2u : request == 5 ? 7u : 12u)) ++missed;
+#endif
+            last_find = points[V_FIND].hits;
+        }
         if (id == V_STRATEGY && points[V_FIND].hits <= last_find) ++missed;
         next = id == V_DONE ? V_READ : id + 1;
     } else if (id == V_CHECK) {
-        if (next != V_READ || worker != 2 || !points[V_DONE].hits) ++missed;
+        unsigned requests = points[V_DONE].hits;
+#if TRACE_APFS
+        int failed_mount = requests == 2 || requests == 19;
+#else
+        int failed_mount = requests == 3;
+#endif
+        if (next != V_READ || worker != 2 || step != (failed_mount ? 2u : 19u)) ++missed;
         next = V_DROP;
     } else {
         if (next != id || worker != (id < V_RUN ? 0u : 2u)) ++missed;

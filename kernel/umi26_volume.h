@@ -1,10 +1,9 @@
-/* QEMU-only early devfs backing tree, before the /dev mount or VFS startup.
- * Included by the isolated BSD test driver. No vnode or pathname syscall. */
+/* QEMU-only early devfs tree and private VFS dispatch before bsd_init. */
 #if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
 #error "Only the virtual volume profile may create a test node"
 #endif
 #define VOLUME_NODE "umi26test0"
-_Static_assert(UMI26_FAT_SECTOR == UMI26_BLOCK_SIZE && UMI26_BLOCKS == 16, "FAT geometry");
+_Static_assert(UMI26_FAT_SECTOR == UMI26_BLOCK_SIZE, "sector size");
 static struct {
     void *handle;
     dev_t device;
@@ -52,11 +51,17 @@ static void volume_remove(void)
 __attribute__((noinline)) int
 umi26_volume_read_sector(unsigned lba, uint8_t *dst)
 {
-    /* The FAT reader chooses the two data sectors from the cluster chain. */
+    /* The filesystem selects each sector. Validate the observed order. */
     unsigned i = run.sent;
     dev_t dev;
-    if (!dst || !run.opened || run.finished || i >= run.target || lba >= UMI26_BLOCKS ||
-        (i < 4 ? lba != i : lba < 4) || run.done != i || run.checks != i || !ready() ||
+    if (!dst || !run.opened || run.finished || i >= run.target || lba >= UMI26_STORED_BLOCKS ||
+#ifdef UMI26_APFS_FIXTURE
+        (i < 19 && lba != (i < 13 ? i : i + 48)) ||
+        (i >= 19 && lba < 91) ||
+#else
+        (i < 4 ? lba != i : lba < 4) ||
+#endif
+        run.done != i || run.checks != i || !ready() ||
         !volume_lookup(1, &dev) || dev != volume.device) return 1;
     memset(output, FILL, sizeof(output));
     memset(&request, 0, sizeof(request));
@@ -87,6 +92,8 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
     return 0;
 }
 
+#include "umi26_vfs.h"
+
 __attribute__((noinline)) void
 umi26_volume_run(unsigned i)
 {
@@ -96,14 +103,17 @@ umi26_volume_run(unsigned i)
     }
     volume.ran = 1;
     memset(volume.file, FILL, sizeof(volume.file));
-    volume.status = umi26_fat_read(umi26_volume_read_sector, volume.file + PAD,
-                                    UMI26_FAT_LENGTH, &volume.length);
+    if (!volume_dispatch()) fail(25);
 }
 
 __attribute__((noinline)) void
 umi26_volume_check(unsigned i)
 {
+#ifdef UMI26_APFS_FIXTURE
+    unsigned wanted = volume.mode == 2 ? 0 : 14;
+#else
     unsigned wanted = volume.mode == 2 ? 0 : volume.mode;
+#endif
     unsigned length = wanted ? 0 : UMI26_FAT_LENGTH;
     if (i || !volume.ran || volume.checked || volume.status != wanted ||
         volume.length != length || run.checks != run.target || !volume_lookup(1, NULL)) {

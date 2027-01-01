@@ -134,8 +134,34 @@ def instrument_scheduler(data, *, m17=False, m18=False):
     return text[:begin] + region + text[end:]
 
 
+APFS_ALTERNATE_SHA256 = "7d8c473658a55661e69e28002541a9c90c5ca2fbf5ceed1cc58f184fb805390f"
+APFS_FIXTURE_SHA256 = "0070954808ebe5cee36197ee4511c3e73edb7a1467c2c78e6eeab6f38c375151"
+
+
+def stage_apfs_fixture(path, inc):
+    """Only the reproducible 4 MiB test disk. Never embed arbitrary files."""
+    if not path.is_file():
+        raise ValueError("expected a regular synthetic APFS image")
+    with path.open("rb") as src:
+        data = src.read(4194305)
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) != 4194304 or digest not in (APFS_FIXTURE_SHA256, APFS_ALTERNATE_SHA256):
+        raise ValueError("expected the exact APFS test fixture, including its generated UUID")
+    if any(data[94 * 4096:]):
+        raise ValueError("unexpected nonzero data after the last fixture extent")
+    with (inc / "umi26_apfs_fixture.h").open("x", encoding="ascii") as f:
+        if digest == APFS_ALTERNATE_SHA256:
+            f.write("#define UMI26_SECOND_TREE 1\n")
+        for offset, byte in enumerate(data[:94 * 4096]):
+            if byte:
+                f.write(f"[{offset}]={byte},\n")
+
+
 def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14=False, m15=False,
-          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+          m16=False, m17=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False,
+          apfs_fixture=None):
+    if apfs_fixture is not None and not volume_probe:
+        raise ValueError("APFS fixture requires --volume-probe")
     if volume_probe and not (paired and m18 and not disk_probe and not block_probe):
         raise ValueError("volume probe requires its own --paired --m18 build")
     if block_probe and not (paired and m18 and not disk_probe):
@@ -148,6 +174,8 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
         tmp = Path(directory).resolve()
         inc = tmp / "include"
         inc.mkdir()
+        if apfs_fixture is not None:
+            stage_apfs_fixture(apfs_fixture, inc)
         header = "drivers/board/board.h"
         data = (source / header).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(data).hexdigest() != PIN[header]:
@@ -162,7 +190,8 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
                           m12=m12, m13=m13, m14=m14, m15=m15, m16=m16, m17=m17, m18=m18)
         if block_probe or volume_probe:
             compile_component(tmp, ROOT / "kernel/umi26_block.c", tree, inc, "memdev",
-                              paired=True, m18=True, block_probe=block_probe, volume_probe=volume_probe)
+                              paired=True, m18=True, block_probe=block_probe, volume_probe=volume_probe,
+                              apfs_fixture=apfs_fixture is not None)
         for name in ("umi26_early.c", "umi26_platform.c"):
             compile_component(tmp, ROOT / "kernel" / name, tree, inc, "umi26_board",
                               virt=virt, paired=paired, m16=m16 and name == "umi26_early.c",
@@ -237,8 +266,10 @@ if __name__ == "__main__":
     probe.add_argument("--m13", action="store_true",
                         help="read GIC and timer after stage 4, optionally with --paired")
     storage = parser.add_mutually_exclusive_group()
+    parser.add_argument("--apfs-fixture", type=Path,
+                        help="use the pinned synthetic probe.apfs with --paired --m18 --volume-probe")
     storage.add_argument("--volume-probe", action="store_true",
-                         help="early devfs and FAT12 via BSD in a separate --paired --m18 build")
+                         help="early devfs and VFS dispatch via BSD in a separate --paired --m18 build")
     storage.add_argument("--block-probe", action="store_true",
                          help="BSD block device in a separate --paired --m18 build")
     storage.add_argument("--disk-probe", action="store_true",
@@ -254,4 +285,5 @@ if __name__ == "__main__":
         parser.error("--m13 through --m18 can only be combined with --paired")
     build(args.tree.resolve(), args.alioth.resolve(), args.output,
           args.virt_irq, args.paired, args.m12, args.m13, args.m14, args.m15, args.m16, args.m17, args.m18,
-          disk_probe=args.disk_probe, block_probe=args.block_probe, volume_probe=args.volume_probe)
+          disk_probe=args.disk_probe, block_probe=args.block_probe, volume_probe=args.volume_probe,
+          apfs_fixture=args.apfs_fixture)

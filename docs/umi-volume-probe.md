@@ -1,33 +1,39 @@
-# 虚拟机中的设备节点与 FAT12 文件读取
+# 虚拟机中的只读挂载与 FAT12 路径读取
 
-**实验 XNU 能在 devfs 内部设备树中创建只读块设备节点，通过名字找到它，读出测试文件，再删除节点并注销设备。** 这项测试在 QEMU 里运行，使用一块 64 KiB 的自制内存盘。小米 10 本机没有执行这项测试。
+**八核 QEMU 里的 XNU 已经能从测试卷逐级找到 `/boot/UMI26.TXT`，读出全部 5,000 字节后卸载。** 测试用的是自制的 64 KiB 内存盘。挂载点和文件节点仅供本次测试使用。小米 10 真机没有运行这项测试。
 
-## 文件怎样被读出来
+## 借鉴了哪些做法
 
-1. [块驱动](../kernel/umi26_block.c)通过 XNU 的 BSD 设备表注册设备。测试在独立虚拟机中调用一次 [devfs_sinit](<https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/miscfs/devfs/devfs_tree.c>)，建立 devfs 的内部目录。创建前检查目标名称空闲，随后创建 `umi26test0`，只给所有者读权限。
-2. [读取程序](../kernel/umi26_volume.h)每读一个扇区都在 devfs 锁内重新按名称查找，检查节点类型、所有者、权限及设备号。释放锁后按查到的设备号提交请求。驱动走[上一轮验证过的块设备完成路径](umi-block-probe.md)。
-3. [专用 FAT12 读取程序](../kernel/umi26_fat12.h)核对引导扇区、两份文件分配表和根目录，再跟随文件占用的簇号读取内容。文件名为 `UMI26.TXT`，前 4,096 字节在第 2 簇，后 904 字节在第 5 簇。只有两块数据都完整返回，才把内容交给调用方。
-4. 第二个 XNU 工作线程逐字节核对 5,000 字节的内容和两侧保护区。错误场景检查文件长度为零、目标缓冲区保持原样。启动线程随后关闭设备，调用 `devfs_remove`，再查一次名称确认节点已消失，最后检查设备表槽位已释放。
+- 小米 10 标准版 umi 在[挂载时](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/xnu/files/bsd/miscfs/apfs/apfs_vfsops.c#L1167-L1168)把卷的私有数据关联到挂载点，并将它标为本地只读卷。[卸载时](https://github.com/EndermanV/hackios-xnu-kernel-umi/blob/eeb043a4fc41fd995aa87db2543250cc0dbde613/xnu/files/bsd/miscfs/apfs/apfs_vfsops.c#L1344)解除关联。
+- 小米 10S thyme [按父目录、名称和长度查找下一层节点](https://github.com/printlndarling/hakios-thyme/blob/c7364b09cd5414f0da9297d5c46e6a0ccfd910c7/kernel/xnu/files/bsd/miscfs/apfs/apfs_vnops.c#L310-L320)，再[用 `uiomove` 返回数据](https://github.com/printlndarling/hakios-thyme/blob/c7364b09cd5414f0da9297d5c46e6a0ccfd910c7/kernel/xnu/files/bsd/miscfs/apfs/apfs_vnops.c#L627-L653)。
 
-## 怎么区分成功和错误
+本轮参考这些项目调用 XNU 接口的方式，用结构简单的 FAT12 盘验证每一步。[APFS 测试与限制](umi-apfs-probe.md)单独记录。
 
-| 场景 | 记录状态 | 完成读请求 | 读盘字节数 | 交付文件字节数 |
+## 一次正常读取如何完成
+
+1. [块驱动](../kernel/umi26_block.c)注册设备，在 devfs 内部目录创建只读节点 `umi26test0`。[每次读扇区](../kernel/umi26_volume.h)都按名称核对节点和设备号，再通过[块设备接口](umi-block-probe.md)发出读取请求。
+2. [测试代码](../kernel/umi26_vfs.h)调用 XNU 的 `VFS_MOUNT`。[FAT12 读取程序](../kernel/umi26_fat12.h)检查引导扇区、两份文件分配表和根目录。检查通过后，`vfs_setfsprivate` 将卷与挂载点关联。
+3. 每次查找先调用 `VFS_ROOT` 取得测试卷的根目录，再由 `VNOP_LOOKUP` 逐级找名字。`/UMI26.TXT` 和 `/BOOT/MISSING.TXT` 都应返回找不到文件的错误 `ENOENT`。随后用小写的 `boot` 找到盘上的 `BOOT` 目录，再找到其中的 `UMI26.TXT`。
+4. 文件前 4,096 字节在第 2 簇，后 904 字节在第 5 簇。首次读取时先取齐这两块数据。三次 `VNOP_READ` 分别读到 4,090、910 和 0 字节。第二次请求 926 字节，跨过块边界后只剩 910 字节可读。第三次已到文件末尾，因此只有前两次调用 `uiomove` 把数据交给内核缓冲区。
+5. `VFS_UNMOUNT` 解除关联。再次调用 `VFS_ROOT` 必须返回 `ENXIO`，且拿不到旧节点。另一个工作线程逐字节检查内容及缓冲区两侧的保护区。启动线程随后关闭设备、删除节点并确认设备表槽位已释放。
+
+## 六次虚拟机测试均通过
+
+`direct` 和 `combined` 两种链接方式各执行以下三个场景。状态 8 和 9 仅在相应的故障测试中算通过，且整个文件缓冲区必须保持原样。
+
+| 场景 | 记录状态 | 读取扇区数 | 读盘字节数 | 交付文件字节数 |
 | --- | ---: | ---: | ---: | ---: |
-| 正常文件 | 0 | 6 | 24,576 | 5,000 |
-| 第二份分配表被改动 | 8 | 3 | 12,288 | 0 |
-| 第一簇又指回自己 | 9 | 4 | 16,384 | 0 |
+| 正常文件 | 0 | 7 | 28,672 | 5,000 |
+| 两份分配表不一致，挂载失败 | 8 | 3 | 12,288 | 0 |
+| 文件第一簇指回自己，查找返回 `ELOOP` | 9 | 5 | 20,480 | 0 |
 
-两种链接方式各执行三个场景，六次都完成了 600 轮调度和 1,200 次工作回调。按表中顺序，direct 版调度耗时为 31.563、31.557、31.578 秒，combined 版为 31.536、31.536、31.576 秒。每次都观察到节点创建和删除，跟踪没有漏记，未进入内核崩溃处理函数。
-
-状态 8 和 9 只在对应的故障测试中通过。电脑分别核对调度、文件回执、实际执行的指令顺序。正常读取包含四个元数据扇区和两个文件数据扇区。各次请求都应依次经过名称查找、块驱动策略函数、`buf_biodone` 及完成回调。
-
-第一次把六次读请求放入一个 25 毫秒的短测间隔时，虚拟机返回 `26-6-000`。原配置复测能成功，无法仅凭这份回执确定超时原因。最终配置对读文件的首轮使用 M18 常规的 250 和 500 毫秒两个执行时刻，后 599 轮继续使用 25 和 50 毫秒。核心 0 和电脑独立检查相应时间下限。每轮的 2 秒超时和 5 秒无进展回退保持不变。
+[指令跟踪](../tests/umi26_tcg_m17.c)和[电脑端检查](../tools/probe_efi_m12.py)同时核对执行顺序与次数。每次都调用一次 `vfs_op_init` 和一次 `VFS_MOUNT`。正常和环链场景各有 4 次 `VFS_ROOT`（含卸载后检查）、5 次 `VNOP_LOOKUP`、2 次 `vfs_setfsprivate` 和 1 次 `VFS_UNMOUNT`。只有正常场景进入文件读取。挂载失败时不会继续查找或卸载。
 
 ## 独立核对
 
-- 7-Zip 的 FAT 读取器独立识别出 FAT12，解出的 `UMI26.TXT` 与预期的 5,000 字节逐字节一致。
-- [主机测试](../tests/umi26_fat12.c)遍历全部 12 × 11 种不同的双簇位置，验证正确内容。再逐一把第二簇指回第一簇，132 种环链都应被拒绝。另测每个扇区的读取失败、错误的卷参数、目录项异常及缓冲区过小。地址与未定义行为检查通过。
-- 手机与普通虚拟机的 M18 独立内核重新构建后，两个版本各自的 direct 与 combined 文件均与旧文件逐字节一致。手机 EFI 的逐字节比对也通过。文件读取测试版与普通版、手机配置及前两轮存储配置之间的八种错误组合均被拒绝。
+- WSL 中的 Linux 通过 loop 设备按 4,096 字节扇区挂载同一份 65,536 字节的 FAT12 镜像，选项为 `ro,nosuid,nodev,noexec`。按路径读取的两段数据、文件末尾和两个不存在的路径均符合预期。卸载后镜像哈希与挂载前一致。
+- [7-Zip 提取测试](../tests/test_fat12.py)独立解出 `BOOT/UMI26.TXT`，5,000 字节全部一致。
+- [主机测试](../tests/umi26_fat12.c)遍历 132 种双簇排列和对应的 132 种循环。还检查了七个扇区分别读取失败、目录损坏、名称大小写、跨块读取、缓存和卸载后失效。
 
 ## 复测
 
@@ -43,6 +49,6 @@ python3 -m unittest discover -s tests
 
 ## 还缺什么
 
-XNU 的设备目录和用户能访问的 `/dev` 之间还隔着[正式挂载](<https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/miscfs/devfs/devfs_vfsops.c>)。本轮在 [BSD 初始化](<https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/kern/bsd_init.c>)之前结束。没有执行 `vfs_mountroot`，没有通过路径打开文件。专用读取程序只支持此测试卷的几何参数、单一短文件名和双簇文件，不提供通用文件系统驱动。
+本轮在 [BSD 初始化](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/bsd/kern/bsd_init.c)前结束。测试代码自行拆分路径，使用私有的挂载点和三个文件节点。它没有把卷加入系统挂载表，没有通过 `namei` 和用户进程打开文件，也没有执行 `vfs_mountroot`。FAT12 读取程序只支持这个固定布局的测试盘。
 
-下一步需要在正常的内核初始化顺序下验证虚拟文件系统挂载与按路径读取。苹果系统卷使用的 APFS、[Image4 和 AMFI](ram-trust.md)以及完整扩展接口仍需分别解决。本实验没有使用 iOS 镜像、真实闪存或手机分区。
+要让系统从根卷启动，还需验证正式的挂载流程、[信任服务](ram-trust.md)和真实存储设备。本轮没有访问手机闪存或分区。

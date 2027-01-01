@@ -13,13 +13,13 @@ class PublicationTests(unittest.TestCase):
         self.assertIsNone(scan.inspect("docs/notes.md", "小米 10".encode()))
         for name in ("local/test.h", "kernel/IOKit.sdk/header.h", "loader/identity.h",
                      "kernel/fw.bin", "loader/umi26_labels.h", "docs/release.zip",
-                     "kernel/DriverKit/test.h", "kernel/touch_fw.h"):
+                     "kernel/DriverKit/test.h", "kernel/touch_fw.h", "kernel/umi26_apfs_fixture.h"):
             with self.subTest(name=name):
                 self.assertIsNotNone(scan.inspect(name, b"dummy"))
 
     def test_disguised_payloads(self):
         for payload in (b"ANDROID!" + b"x", b"0x81," * 40, b"a\0b", b"a" * (scan.LIMIT + 1),
-                        b"version https://git-lfs.github.com/spec/v1", b"\xff",
+                        b"version https://git-lfs.github.com/spec/v1", b"\xff", b"[123]=42,\n" * 40,
                         b"iig(" + b"DriverKit-1) generated from example.iig",
                         b"Copy" + b"right (c) Apple Inc."):
             self.assertIsNotNone(scan.inspect("kernel/test.h", payload))

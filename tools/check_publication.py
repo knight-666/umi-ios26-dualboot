@@ -36,6 +36,7 @@ SENSITIVE = re.compile(
     r"(?i:(?:[a-z]:[\\/]+users[\\/]+|/mnt/[a-z]/users/|/(?:users|home)/)[\w.-]+/?)"
 )
 BULK = re.compile(r"(?:\\x[\da-fA-F]{2}){32,}|(?:0x[\da-fA-F]{2}\s*,\s*){32,}|[A-Za-z0-9+/]{512,}")
+SPARSE_BYTES = re.compile(r"(?:\[\d+\]\s*=\s*\d{1,3},\s*){32,}")
 
 
 def inspect(name, data, legacy_upload=False):
@@ -44,7 +45,7 @@ def inspect(name, data, legacy_upload=False):
     if (name not in ROOT_FILES and
             (len(path.parts) < 2 or path.suffix not in TEXT.get(path.parts[0], set()))):
         return "unreviewed path or file type"
-    if (path.name.lower() in {"identity.h", "owner_key.h", "darwin_identity.h"}
+    if (path.name.lower() in {"identity.h", "owner_key.h", "darwin_identity.h", "umi26_apfs_fixture.h"}
             or lower.endswith(("_fw.h", ".iig.h")) or ".sdk/" in lower or ".framework/" in lower
             or "/driverkit/" in lower or "/export_hdrs/" in lower):
         return "generated interface, SDK or device material"
@@ -67,7 +68,7 @@ def inspect(name, data, legacy_upload=False):
     elif name == "loader/umi26_labels6.h":
         if hashlib.sha256(data).hexdigest() != "48fc616519983c34755474669c04c51756a51d6268dc984d8cf1fe9804c503ab":
             return "changed feature diagnostic captions require review"
-    elif BULK.search(text):
+    elif BULK.search(text) or SPARSE_BYTES.search(text):
         return "possible embedded binary"
     if ("@APPLE_OSREFERENCE_" + "LICENSE_HEADER_START@" in text or
             (path.parts[0] in {"tools", "devices", "kernel", "loader", "tests"} and

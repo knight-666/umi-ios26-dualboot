@@ -33,7 +33,9 @@ def trace_points(m18, disk_probe=False, block_probe=False, volume_probe=False):
         return targets + ("_bdevsw_add", "_devfs_sinit", "_devfs_make_node", "_dev_findname",
                           "_umi26_volume_run", "_umi26_volume_read_sector", "_umi26_block_strategy",
                           "_buf_biodone", "_umi26_block_done", "_umi26_volume_check",
-                          "_devfs_remove", "_bdevsw_remove")
+                          "_devfs_remove", "_bdevsw_remove", "_vfs_op_init", "_VFS_MOUNT",
+                          "_vfs_setfsprivate", "_VFS_ROOT", "_VNOP_LOOKUP", "_VNOP_READ",
+                          "_uiomove", "_VFS_UNMOUNT")
     if block_probe:
         return targets + ("_bdevsw_add", "_bdevsw_remove", "_umi26_block_submit",
                           "_umi26_block_strategy", "_buf_biodone", "_umi26_block_done",
@@ -41,7 +43,8 @@ def trace_points(m18, disk_probe=False, block_probe=False, volume_probe=False):
     return targets + ("_umi26_disk_read", "_umi26_disk_check") if disk_probe else targets
 
 
-def trace_plugin(folder, kernel, qemu, nm, m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+def trace_plugin(folder, kernel, qemu, nm, m18=False, disk_probe=False, block_probe=False, volume_probe=False,
+                 apfs=False):
     targets = trace_points(m18, disk_probe, block_probe, volume_probe)
     version = subprocess.check_output([qemu, "--version"], text=True)
     if not version.startswith("QEMU emulator version 8.2."):
@@ -62,12 +65,15 @@ def trace_plugin(folder, kernel, qemu, nm, m18=False, disk_probe=False, block_pr
         f'{{"{name}", {symbols[name]:#x}ULL, 0}},\n' for name in targets))
     subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I.",
                     f"-DTRACE_M18={int(m18)}", f"-DTRACE_DISK={int(disk_probe)}",
-                    f"-DTRACE_BLOCK={int(block_probe)}", f"-DTRACE_VOLUME={int(volume_probe)}", "-o", "trace.so",
+                    f"-DTRACE_BLOCK={int(block_probe)}", f"-DTRACE_VOLUME={int(volume_probe)}",
+                    f"-DTRACE_APFS={int(apfs)}", "-o", "trace.so",
                     ROOT / "tests/umi26_tcg_m17.c"], cwd=folder, check=True)
     return ["-plugin", "./trace.so"]
 
 
-def check_trace(output, irq, m18=False, disk_probe=False, block_probe=False, mode=None, volume_probe=False):
+def check_trace(output, irq, m18=False, disk_probe=False, block_probe=False, mode=None, volume_probe=False, apfs=False):
+    if apfs and not volume_probe:
+        raise ValueError("APFS requires the volume profile")
     targets = trace_points(m18, disk_probe, block_probe, volume_probe)
     label = "M18" if m18 else "M17"
     records = re.findall(rf"^{label}-TRACE (\w+) ([0-9]+)$", output.decode(errors="replace"), re.M)
@@ -88,10 +94,14 @@ def check_trace(output, irq, m18=False, disk_probe=False, block_probe=False, mod
         requests = 144 if mode == 2 else 1
         expected += (2, 1) + (requests,) * 5
     if volume_probe:
-        n = volume_requests(mode)
+        n = volume_requests(mode, apfs)
         if counts["_dev_findname"] < n + 4:
             raise ValueError("missing devfs lookup observations")
         expected += (2, 1, 1, None, 1, n, n, n, n, 1, 1, 1)
+        mounted = int(mode == 2 if apfs else mode != 8)
+        readable = int(mode == 2)
+        expected += (1, 1, 2 * mounted, 4 * mounted, 5 * mounted,
+                     3 * readable, 2 * readable, mounted)
     if (any(n is not None and counts[k] != n for k, n in zip(targets, expected)) or
             switches < calls or counts["missed"] or counts["_rtclock_intr"] < irq):
         raise ValueError(f"unexpected scheduler execution counts: {counts}")
@@ -105,17 +115,20 @@ def _storage_fields(output, label):
     return tuple(int(v, 16) for v in lines[0].split()[1:])
 
 
-def volume_requests(mode):
+def volume_requests(mode, apfs=False):
     if mode not in (2, 8, 9):
-        raise ValueError("unknown FAT volume mode")
-    return {2: 6, 8: 3, 9: 4}[mode]
+        raise ValueError("unknown volume mode")
+    if apfs:
+        return {2: 21, 8: 2, 9: 19}[mode]
+    return {2: 7, 8: 3, 9: 5}[mode]
 
 
-def volume_record(output, mode):
+def volume_record(output, mode, apfs=False):
     values = _storage_fields(output, b"VOLUME")
-    count = volume_requests(mode)
+    count = volume_requests(mode, apfs)
     length = 5000 if mode == 2 else 0
-    expected = (0x21534656494d55, 0 if mode == 2 else mode, 255, count, count, count * 4096,
+    status = 0 if mode == 2 else 14 if apfs else mode
+    expected = (0x21534656494d55, status, 255, count, count, count * 4096,
                 length, sum(65 + i % 26 for i in range(length)))
     if values != expected:
         raise ValueError(f"volume result disagrees with test case {mode}: {values}")
@@ -202,7 +215,10 @@ def sustained_record(output, expected, soak, m18=False, volume_probe=False):
 
 
 def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m15=False, m16=False,
-          m17=False, soak=False, trace_workers=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False):
+          m17=False, soak=False, trace_workers=False, m18=False, disk_probe=False, block_probe=False, volume_probe=False,
+          apfs=False):
+    if apfs and not volume_probe:
+        raise ValueError("APFS requires --volume-probe")
     if volume_probe and (not m18 or disk_probe or block_probe or soak):
         raise ValueError("volume probe requires its own short paired M18 profile")
     if block_probe and (not m18 or disk_probe or soak):
@@ -219,7 +235,13 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
         (folder / "fat/EFI/BOOT").mkdir(parents=True)
         stage(folder, kernel, nm, virtual=True, m13=m13, m14=m14, m15=m15, m16=m16,
               m17=m17, m18=m18, disk_probe=disk_probe, block_probe=block_probe, volume_probe=volume_probe)
-        plugin = trace_plugin(folder, kernel, qemu, nm, m18, disk_probe, block_probe, volume_probe) if trace_workers else []
+        if volume_probe:
+            names = subprocess.check_output([nm, kernel], text=True).splitlines()
+            has_apfs = any(line.split()[-1:] == ["_umi26_volume_apfs"] for line in names)
+            if has_apfs != apfs:
+                raise ValueError("APFS/FAT12 test disk does not match the requested profile")
+        plugin = (trace_plugin(folder, kernel, qemu, nm, m18, disk_probe, block_probe, volume_probe, apfs)
+                  if trace_workers else [])
         compiler = ["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fshort-wchar",
                     "-mgeneral-regs-only", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-I", ".", "-I", ROOT / "loader", "-I", ROOT / "kernel",
@@ -337,9 +359,9 @@ def probe(umi, firmware, kernel, qemu, nm, quick=False, m13=False, m14=False, m1
                           *block_record(run.stdout, mode), flush=True)
                 if volume_probe:
                     print("Volume status, flags, requests, completions, sector bytes, file bytes, sum:",
-                          *volume_record(run.stdout, mode), flush=True)
+                          *volume_record(run.stdout, mode, apfs), flush=True)
                 if plugin:
-                    counts = check_trace(run.stderr, values[2], m18, disk_probe, block_probe, mode, volume_probe)
+                    counts = check_trace(run.stderr, values[2], m18, disk_probe, block_probe, mode, volume_probe, apfs)
                     print("Execution counts", counts, flush=True)
             print(f"PASS QEMU EDK2 {size}, EFI base {base:#x}, {profile.decode()} {expected.decode()}", flush=True)
 
@@ -357,7 +379,8 @@ if __name__ == "__main__":
     storage.add_argument("--disk-probe", action="store_true",
                          help="paired M18 synthetic disk, including failures unless --quick")
     storage.add_argument("--volume-probe", action="store_true",
-                         help="devfs and FAT12 test, including two malformed volumes unless --quick")
+                         help="devfs and VFS dispatch test with two fault cases unless --quick")
+    parser.add_argument("--apfs", action="store_true", help="expect the APFS version of --volume-probe")
     storage.add_argument("--block-probe", action="store_true",
                          help="paired M18 block device, including early detach unless --quick")
     parser.add_argument("--trace-workers", action="store_true", help="count actual worker entries on QEMU 8.2")
@@ -370,4 +393,4 @@ if __name__ == "__main__":
     mode.add_argument("--m13", action="store_true", help="paired XNU with read-only GIC check")
     opts = parser.parse_args()
     probe(opts.umi, opts.firmware, opts.kernel, opts.qemu, opts.nm, opts.quick, opts.m13, opts.m14, opts.m15, opts.m16,
-          opts.m17, opts.soak, opts.trace_workers, opts.m18, opts.disk_probe, opts.block_probe, opts.volume_probe)
+          opts.m17, opts.soak, opts.trace_workers, opts.m18, opts.disk_probe, opts.block_probe, opts.volume_probe, opts.apfs)

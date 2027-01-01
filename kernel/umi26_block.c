@@ -1,5 +1,5 @@
 /* QEMU only. Register a real BSD block-device switch before bsd_init.
- * No vnode, devfs, user buffers, persistent storage or normal buffer pool. */
+ * No user buffers, persistent storage or normal buffer pool. */
 #include "umi26_block.h"
 #include "umi26_ramdisk.h"
 #include <sys/param.h>
@@ -23,13 +23,28 @@
 #include <os/refcnt.h>
 #include <miscfs/devfs/devfs.h>
 #include <miscfs/devfs/devfsdefs.h>
+#include <sys/vnode_internal.h>
+#include <sys/mount_internal.h>
+#include <sys/uio_internal.h>
+#include <sys/vnode_if.h>
 #include "umi26_fat12.h"
+#ifdef UMI26_APFS_FIXTURE
+#include "umi26_apfs.h"
+#endif
 volatile uint64_t umi26_volume_result[8] __attribute__((aligned(128)));
 #else
 volatile uint64_t umi26_block_result[8] __attribute__((aligned(128)));
 #endif
+#ifdef UMI26_APFS_FIXTURE
+uint8_t umi26_volume_apfs[UMI26_STORED_BYTES] __attribute__((aligned(16384))) = {
+#include <umi26_apfs_fixture.h>
+};
+#define media umi26_volume_apfs
+static uint8_t output[UMI26_BLOCK_SIZE + 2 * PAD] __attribute__((aligned(128)));
+#else
 static uint8_t media[UMI26_DISK_BYTES] __attribute__((aligned(16384)));
 static uint8_t output[UMI26_DISK_BYTES + 2 * PAD] __attribute__((aligned(128)));
+#endif
 static struct buf request;
 static struct {
     int slot, error;
@@ -110,7 +125,7 @@ umi26_block_strategy(buf_t bp)
     if (!run.opened || buf_device(bp) != run.dev) error = ENXIO;
     else if (!(buf_flags(bp) & B_READ)) error = EROFS;
     else if (first < 0 || !length || length % UMI26_BLOCK_SIZE ||
-             buf_size(bp) > UMI26_DISK_BYTES || length > buf_size(bp) ||
+             buf_size(bp) > sizeof(output) - 2 * PAD || length > buf_size(bp) ||
              buf_dataptr(bp) != (uintptr_t)(output + PAD)) error = EINVAL;
     else if (!umi26_ramdisk_transfer(media, sizeof(media), UMI26_DISK_READ,
                                   (uint64_t)first, length / UMI26_BLOCK_SIZE,
@@ -153,8 +168,14 @@ unsigned umi26_block_init(unsigned mode)
     run.slot = -1;
 #ifdef UMI26_VOLUME_PROBE
     volume.mode = mode;
-    run.target = mode == 8 ? 3 : mode == 9 ? 4 : 6;
+#ifdef UMI26_APFS_FIXTURE
+    run.target = mode == 8 ? 2 : mode == 9 ? 19 : 21;
+    /* Corrupt a byte in the checkpoint map or filesystem tree before open. */
+    if (mode == 8 || mode == 9) media[(mode == 8 ? 1 : 66) * UMI26_BLOCK_SIZE + 123] ^= 1;
+#else
+    run.target = mode == 8 ? 3 : mode == 9 ? 5 : 7;
     umi26_fat_seed(media, mode);
+#endif
 #else
     run.target = mode == 7 ? 1 : ALL_REQUESTS;
     for (unsigned b = 0; b < UMI26_BLOCKS; ++b) {

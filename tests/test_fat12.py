@@ -22,5 +22,5 @@ class SmallFatFixture(unittest.TestCase):
             subprocess.run(["clang", "-O2", Path(__file__).with_name("umi26_fat12.c"), "-o", exe], check=True)
             subprocess.run([exe, image], check=True, timeout=10)
             self.assertEqual(image.stat().st_size, 65536)
-            data = subprocess.check_output(["7z", "x", "-so", "-tFAT", image, "UMI26.TXT"], timeout=15)
+            data = subprocess.check_output(["7z", "x", "-so", "-tFAT", image, "BOOT/UMI26.TXT"], timeout=15)
             self.assertEqual(data, bytes(65 + i % 26 for i in range(5000)))

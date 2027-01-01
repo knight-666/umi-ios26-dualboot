@@ -17,9 +17,9 @@ def frame(*values):
 
 class VolumeMonitor(unittest.TestCase):
     def test_results(self):
-        for mode, fields in ((2, (0, 255, 6, 6, 24576, 5000, 387428)),
+        for mode, fields in ((2, (0, 255, 7, 7, 28672, 5000, 387428)),
                              (8, (8, 255, 3, 3, 12288, 0, 0)),
-                             (9, (9, 255, 4, 4, 16384, 0, 0))):
+                             (9, (9, 255, 5, 5, 20480, 0, 0))):
             values = (0x21534656494d55, *fields)
             data = frame(*values)
             self.assertEqual(volume_record(data, mode), fields)
@@ -34,6 +34,33 @@ class VolumeMonitor(unittest.TestCase):
                 bad[i] ^= 1
                 with self.assertRaises(ValueError):
                     volume_record(frame(*bad), mode)
+
+    def test_apfs_record_and_profile(self):
+        for mode, n in ((2, 21), (8, 2), (9, 19)):
+            result = (0 if mode == 2 else 14, 255, n, n, n * 4096,
+                      5000 if mode == 2 else 0, 387428 if mode == 2 else 0)
+            data = frame(0x21534656494d55, *result)
+            self.assertEqual(volume_record(data, mode, apfs=True), result)
+            with self.assertRaises(ValueError):
+                volume_record(data, mode)
+            for other in {2, 8, 9} - {mode}:
+                with self.assertRaises(ValueError):
+                    volume_record(data, other, apfs=True)
+        with self.assertRaises(ValueError):
+            probe(None, None, None, None, None, m18=True, apfs=True)
+        with self.assertRaises(ValueError):
+            build_umi_platform.build(None, None, None, m18=True, paired=True, apfs_fixture=Path("x"))
+        with self.assertRaises(ValueError):
+            build_xnu_probe.compile_component(None, Path("umi26_block.c"), None, None, "memdev",
+                                              m18=True, paired=True, block_probe=True, apfs_fixture=True)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for size in (100, 4194304, 4194305):
+                sample = folder / "different.raw"
+                sample.write_bytes(bytes(size))
+                with self.assertRaises(ValueError):
+                    build_umi_platform.stage_apfs_fixture(sample, folder)
+                self.assertFalse((folder / "umi26_apfs_fixture.h").exists())
 
     def test_intervals(self):
         def run(ticks):
@@ -84,18 +111,24 @@ class VolumeMonitor(unittest.TestCase):
     def test_calls_match_each_read(self):
         points = trace_points(True, volume_probe=True)
 
-        def verify(values, mode):
+        def verify(values, mode, apfs):
             data = "".join(f"M18-TRACE {k} {v}\n" for k, v in values.items()).encode()
-            return check_trace(data, 1203, True, volume_probe=True, mode=mode)
+            return check_trace(data, 1203, True, volume_probe=True, mode=mode, apfs=apfs)
 
-        for mode, n in ((2, 6), (8, 3), (9, 4)):
+        for mode, n, apfs in ((2, 7, False), (8, 3, False), (9, 5, False),
+                              (2, 21, True), (8, 2, True), (9, 19, True)):
             counts = (1, 1200, 1, 2420, 1200, 1200, 1203, 0, 0, 0, 2276,
                       2, 1, 1, n + 4, 1, n, n, n, n, 1, 1, 1)
+            counts += {2: (1, 1, 2, 4, 5, 3, 2, 1), 8: (1, 1, 0, 0, 0, 0, 0, 0),
+                       9: (1, 1, 2, 4, 5, 0, 0, 1)}[8 if apfs and mode == 9 else mode]
+            self.assertEqual(len(points), len(counts))
             values = dict(zip(points, counts), missed=0)
-            self.assertEqual(verify(values, mode), values)
+            self.assertEqual(verify(values, mode, apfs), values)
+            with self.assertRaises(ValueError):
+                verify(values, mode, not apfs)
             for field in points[11:]:
                 with self.assertRaises(ValueError):
-                    verify(dict(values, **{field: values[field] - 1}), mode)
+                    verify(dict(values, **{field: abs(values[field] - 1)}), mode, apfs)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "requires Linux cc")
     def test_trace_requires_lookups_and_order(self):
@@ -109,10 +142,17 @@ class VolumeMonitor(unittest.TestCase):
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
-    unsigned events[] = {BEGIN, V_ADD, V_ADD, V_INIT, V_FIND, V_MAKE, V_FIND,
-                         SWITCH, WORK, V_RUN, V_READ, V_FIND, V_STRATEGY, V_BIODONE,
-                         V_DONE, HANDOFF, WORK, V_CHECK, V_FIND, V_DROP, V_FIND, V_REMOVE, EXIT};
-    unsigned changes[][2] = {{0,0}, {3,5}, {10,11}, {11,12}, {13,14}, {16,17}, {19,20}, {20,21}};
+    #define SECTOR V_READ, V_FIND, V_STRATEGY, V_BIODONE, V_DONE
+    unsigned events[] = {
+        BEGIN, V_ADD, V_ADD, V_INIT, V_FIND, V_MAKE, V_FIND, SWITCH, WORK, V_RUN,
+        F_OPS, F_MOUNT, SECTOR, SECTOR, SECTOR, SECTOR,
+        F_PRIVATE, F_ROOT, F_LOOKUP, F_ROOT, F_LOOKUP, SECTOR, F_LOOKUP,
+        F_ROOT, F_LOOKUP, F_LOOKUP, F_READ, SECTOR, SECTOR,
+        F_MOVE, F_READ, F_MOVE, F_READ, F_UNMOUNT, F_PRIVATE, F_ROOT,
+        HANDOFF, WORK, V_CHECK, V_FIND, V_DROP, V_FIND, V_REMOVE, EXIT
+    };
+    unsigned changes[][2] = {{0,0}, {3,5}, {12,13}, {13,14}, {15,16}, {65,66},
+                             {68,69}, {10,11}, {33,34}, {57,58}};
     unsigned *pair = changes[argv[1][0] - '0'], temp = events[pair[0]];
     events[pair[0]] = events[pair[1]];
     events[pair[1]] = temp;
@@ -125,5 +165,5 @@ int main(int argc, char **argv)
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-ffunction-sections",
                             "-Wl,--gc-sections", "-I", root, "-I", Path(__file__).resolve().parent,
                             "-DTRACE_M18=1", "-DTRACE_VOLUME=1", code, "-o", exe], check=True)
-            for change in range(8):
+            for change in range(10):
                 subprocess.run([exe, str(change)], check=True, timeout=5)

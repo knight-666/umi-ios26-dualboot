@@ -87,8 +87,10 @@ def compile_board(tmp, src, tree, common=False):
 
 
 def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired=False, disk_probe=False, block_probe=False,
-                      volume_probe=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
+                      volume_probe=False, apfs_fixture=False, m12=False, m13=False, m14=False, m15=False, m16=False, m17=False, m18=False):
     """Compile a board component using only the selected UMI object's macros."""
+    if apfs_fixture and not (volume_probe and src.name == "umi26_block.c"):
+        raise ValueError("APFS fixture requires the paired volume driver")
     if volume_probe and block_probe:
         raise ValueError("choose one block probe or volume probe")
     block_driver = block_probe or volume_probe
@@ -167,6 +169,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         macros.append("-DUMI26_M16=1")
     if block_driver:
         macros.append("-DUMI26_BLOCK_PROBE=1")
+    if apfs_fixture:
+        macros.append("-DUMI26_APFS_FIXTURE=1")
     if volume_probe:
         macros.append("-DUMI26_VOLUME_PROBE=1")
     if disk_probe:

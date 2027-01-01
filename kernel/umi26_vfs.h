@@ -1,0 +1,210 @@
+/* QEMU-only dispatch test. These private mount/vnode records live for this
+ * boot only. They never enter the system mount list, name cache, vnode
+ * allocator or reference-counting APIs. No namei or user credential checks. */
+#if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
+#error "VFS dispatch is only for the paired test"
+#endif
+
+extern int vfs_opv_numops;
+#ifdef UMI26_APFS_FIXTURE
+static struct umi26_apfs tree;
+#define fixture_mount umi26_apfs_mount
+#define fixture_lookup umi26_apfs_lookup
+#define fixture_range umi26_apfs_range
+#define fixture_unmount umi26_apfs_unmount
+#else
+static struct umi26_fat tree;
+#define fixture_mount umi26_fat_mount
+#define fixture_lookup umi26_fat_lookup
+#define fixture_range umi26_fat_range
+#define fixture_unmount umi26_fat_unmount
+#endif
+static struct mount test_mount;
+static struct vnode test_root, test_dir, test_file;
+static int (*test_ops[128])(void *);
+
+static int test_mount_fs(mount_t mp, vnode_t dev, user_addr_t args, vfs_context_t ctx)
+{
+    if (mp != &test_mount || dev || args || ctx != vfs_context_kernel()) return EINVAL;
+    if (!vfs_isrdonly(mp)) return EROFS;
+    if (vfs_fsprivate(mp)) return EBUSY;
+    volume.status = fixture_mount(&tree, umi26_volume_read_sector);
+    if (volume.status) return EIO;
+    vfs_setfsprivate(mp, &tree);
+    return 0;
+}
+
+static int test_unmount_fs(mount_t mp, int flags, vfs_context_t ctx)
+{
+    if (flags || ctx != vfs_context_kernel() || vfs_fsprivate(mp) != &tree) return EINVAL;
+    vfs_setfsprivate(mp, NULL);
+    fixture_unmount(&tree);
+    return 0;
+}
+
+static int test_root_fs(mount_t mp, vnode_t *out, vfs_context_t ctx)
+{
+    *out = NULL;
+    if (ctx != vfs_context_kernel() || vfs_fsprivate(mp) != &tree) return ENXIO;
+    *out = &test_root;
+    return 0;
+}
+
+static int test_lookup_fs(void *raw)
+{
+    struct vnop_lookup_args *a = raw;
+    struct componentname *cn = a->a_cnp;
+    *a->a_vpp = NULL;
+    if (a->a_desc != &vnop_lookup_desc || !cn || cn->cn_namelen <= 0 ||
+        a->a_context != vfs_context_kernel() || cn->cn_nameiop != LOOKUP) return EINVAL;
+    if (vfs_fsprivate(a->a_dvp->v_mount) != &tree) return ENXIO;
+    if (a->a_dvp != &test_root && a->a_dvp != &test_dir) return ENOTDIR;
+    unsigned node;
+    int rc = fixture_lookup(&tree, a->a_dvp == &test_root ? UMI26_ROOT : UMI26_DIR,
+                              cn->cn_nameptr, cn->cn_namelen, &node);
+    if (rc == 16) return ENOENT;
+    if (rc == 10) return EINVAL;
+    if (rc) {
+        volume.status = rc;
+        return rc == 9 ? ELOOP : EIO;
+    }
+    *a->a_vpp = node == UMI26_DIR ? &test_dir : &test_file;
+    return 0;
+}
+
+static int test_read_fs(void *raw)
+{
+    struct vnop_read_args *a = raw;
+    uio_t u = a->a_uio;
+    if (a->a_desc != &vnop_read_desc || a->a_context != vfs_context_kernel() ||
+        a->a_vp != &test_file || !u || uio_isuserspace(u) || uio_rw(u) != UIO_READ ||
+        uio_offset(u) < 0 || uio_resid(u) < 0) return EINVAL;
+    if (vfs_fsprivate(a->a_vp->v_mount) != &tree) return ENXIO;
+    const uint8_t *src;
+    unsigned n;
+    int rc = fixture_range(&tree, uio_offset(u), uio_resid(u), &src, &n);
+    if (rc) {
+        volume.status = rc;
+        return EIO;
+    }
+    return n ? uiomove((const char *)src, (int)n, u) : 0;
+}
+
+static int test_unsupported(void *raw)
+{
+    (void)raw;
+    return ENOTSUP;
+}
+
+/* Private absolute path, bounded components. VFS_ROOT resolves the mount,
+ * VNOP_LOOKUP resolves each name. The disk reader never receives a path. */
+static int test_path(char *path, vnode_t *out, vfs_context_t ctx)
+{
+    vnode_t node = NULL;
+    *out = NULL;
+    if (!path || *path++ != '/' || !*path) return EINVAL;
+    int rc = VFS_ROOT(&test_mount, &node, ctx);
+    if (rc) return rc;
+    for (;;) {
+        if (!node || node->v_type != VDIR) return ENOTDIR;
+        struct componentname cn = { .cn_nameiop = LOOKUP, .cn_nameptr = path };
+        while (*path && *path != '/') {
+            if (++cn.cn_namelen > 12) return ENAMETOOLONG;
+            ++path;
+        }
+        if (!cn.cn_namelen) return EINVAL;
+        if (!*path) cn.cn_flags |= ISLASTCN;
+        vnode_t child = NULL;
+        rc = VNOP_LOOKUP(node, &child, &cn, ctx);
+        if (rc) return child ? EIO : rc;
+        if (!child || child->v_mount != &test_mount) return EIO;
+        node = child;
+        if (!*path) break;
+        ++path;
+    }
+    *out = node;
+    return 0;
+}
+
+static int test_range(vnode_t node, unsigned offset, unsigned want, unsigned expected,
+                      vfs_context_t ctx)
+{
+    UIO_STACKBUF(storage, 1);
+    if (offset > UMI26_FAT_LENGTH || want > UMI26_FAT_LENGTH + PAD - offset ||
+        expected > want) return 0;
+    uio_t u = uio_createwithbuffer(1, offset, UIO_SYSSPACE, UIO_READ, storage, sizeof(storage));
+    if (!u || uio_addiov(u, (user_addr_t)(uintptr_t)(volume.file + PAD + offset), want) ||
+        VNOP_READ(node, u, 0, ctx) || uio_resid(u) != want - expected ||
+        uio_offset(u) != offset + expected) return 0;
+    volume.length += expected;
+    return 1;
+}
+
+static int test_paths(vfs_context_t ctx)
+{
+    vnode_t node;
+#ifdef UMI26_SECOND_TREE
+    char wrong_dir[] = "/INIT", missing[] = "/SYS/MISSING.TXT";
+    char valid[] = "/SYS/INIT";
+#else
+    char wrong_dir[] = "/UMI26.TXT", missing[] = "/BOOT/MISSING.TXT";
+#ifdef UMI26_APFS_FIXTURE
+    char valid[] = "/BOOT/UMI26.TXT";
+#else
+    char valid[] = "/boot/UMI26.TXT";
+#endif
+#endif
+    if (test_path(wrong_dir, &node, ctx) != ENOENT || node ||
+        test_path(missing, &node, ctx) != ENOENT || node) return 0;
+    int rc = test_path(valid, &node, ctx);
+    if (volume.mode == 9) return rc == ELOOP && !node && volume.status == 9;
+    if (rc || node != &test_file) return 0;
+    /* Start the second read six bytes before a filesystem block
+     * boundary. It must leave 16 bytes of residual, then return EOF. */
+    return test_range(node, 0, 4090, 4090, ctx) && test_range(node, 4090, 926, 910, ctx)
+        && test_range(node, 5000, 1, 0, ctx);
+}
+
+static int volume_dispatch(void)
+{
+    static const struct vfsops ops = {
+        .vfs_mount = test_mount_fs, .vfs_unmount = test_unmount_fs, .vfs_root = test_root_fs
+    };
+    static struct vfstable table = { .vfc_vfsops = &ops, .vfc_vfsflags = VFC_VFS64BITREADY };
+    /* This early profile ends before bsd_init. Use XNU's descriptor
+     * numbering exactly once and never reinitialize a running VFS. */
+    if (vfs_opv_numops) return 0;
+    vfs_op_init();
+    unsigned count = vfs_opv_numops;
+    unsigned lookup = vnop_lookup_desc.vdesc_offset, read = vnop_read_desc.vdesc_offset;
+    if (count > sizeof(test_ops) / sizeof(test_ops[0]) || !lookup || !read ||
+        lookup == read || lookup >= count || read >= count) return 0;
+    for (unsigned i = 0; i < count; ++i) test_ops[i] = test_unsupported;
+    test_ops[lookup] = test_lookup_fs;
+    test_ops[read] = test_read_fs;
+    test_root.v_op = test_dir.v_op = test_file.v_op = test_ops;
+    test_root.v_mount = test_dir.v_mount = test_file.v_mount = &test_mount;
+    test_root.v_type = test_dir.v_type = VDIR;
+    test_file.v_type = VREG;
+    test_root.v_flag = VROOT;
+    test_mount.mnt_op = &ops;
+    test_mount.mnt_vtable = &table;
+    test_mount.mnt_flag = MNT_RDONLY | MNT_LOCAL;
+    mount_lock_init(&test_mount);
+    vfs_context_t ctx = vfs_context_kernel();
+    int rc = VFS_MOUNT(&test_mount, NULL, 0, ctx);
+#ifdef UMI26_APFS_FIXTURE
+    int ok = rc == EIO && (volume.mode == 8 || volume.mode == 9) && volume.status == 14;
+#else
+    int ok = rc == EIO && volume.mode == 8 && volume.status == 8;
+#endif
+    if (!rc) {
+        ok = test_paths(ctx);
+        if (VFS_UNMOUNT(&test_mount, 0, ctx)) ok = 0;
+        vnode_t stale = &test_root;
+        if (VFS_ROOT(&test_mount, &stale, ctx) != ENXIO || stale) ok = 0;
+    }
+    if (tree.sector || vfs_fsprivate(&test_mount)) ok = 0;
+    mount_lock_destroy(&test_mount);
+    return ok;
+}
