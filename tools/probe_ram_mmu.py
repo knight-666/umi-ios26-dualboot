@@ -59,7 +59,7 @@ def check_storage(cpu, symbols):
             "unexpected kernel boundary or external trust cache")
 
 
-def prepare(data, symbols, size, code, virt=False, paired=False, *, headless=False):
+def prepare(data, symbols, size, code, virt=False, paired=False, *, headless=False, lab_module=None):
     pc, entry = inspect(data, symbols)
     ram = bytearray(ARGS + 0x4000 - LOAD)
     offset = 32
@@ -84,7 +84,7 @@ def prepare(data, symbols, size, code, virt=False, paired=False, *, headless=Fal
     require(backed and live % 64 == 0 and ram.count(MAGIC) == 1
             and ram.find(MAGIC) == location, "missing, ambiguous or misplaced heartbeat")
     check_channel(ram[location:location + channel_bytes(symbols)], live, 0)
-    tree = guest_tree(PHYS, size, virt, paired)
+    tree = guest_tree(PHYS, size, virt, paired, lab_module=lab_module, tree_pa=TREE)
     require(len(tree) <= ARGS - TREE, "tree exceeds reservation")
     ram[TREE - LOAD:TREE - LOAD + len(tree)] = tree
     struct.pack_into("<HHIQQQQ", ram, ARGS - LOAD, 2, 2, 0, BASE, PHYS, size, ARGS + 16384)

@@ -7,6 +7,8 @@
 #include <kern/startup.h>
 #include <kern/kalloc.h>
 #include <sys/trust_caches.h>
+#include <pexpert/device_tree.h>
+#include <machine/machine_routines.h>
 #include <libkern/crypto/sha2.h>
 #include <libkern/img4/interface.h>
 #include <libkern/amfi/amfi.h>
@@ -41,10 +43,10 @@ _Static_assert(sizeof(sample_program) == 50096 && sizeof(sample_message) == size
 /* The marker object is never attached to a runtime. Its type is invalid for
  * policy use. Only local queries during this self-test can access the record. */
 static const TrustCache_t marker = { .type = kTCTypeInvalid };
-static const TrustCacheRuntime_t scope = { 0 };
+static TrustCacheRuntime_t scope;
 static struct record snapshot;
 static bool active;
-volatile uint32_t umi26_signed_result[6];
+volatile uint32_t umi26_signed_result[8];
 #include "umi_im4p.h"
 
 enum outcome { GOOD, SIGNATURE, SCHEMA, DIRECTORY, PAGE_HASH, FILE_HASH, BUSY };
@@ -88,6 +90,8 @@ umi26_verify_sample(const struct record *message, const uint8_t signature[64], c
     return GOOD;
 }
 
+static bool raw_ready;
+
 LOCAL TCReturn_t
 umi26_lab_query(const TrustCacheRuntime_t *runtime, TCQueryType_t type,
     const uint8_t hash[kTCEntryHashSize], TrustCacheQueryToken_t *token)
@@ -96,7 +100,7 @@ umi26_lab_query(const TrustCacheRuntime_t *runtime, TCQueryType_t type,
     *token = (TrustCacheQueryToken_t){0};
     if (runtime != &scope || type != kTCQueryTypeAll || !hash)
         return RC(kTCReturnInvalidArguments);
-    if (!active || memcmp(hash, snapshot.entry.CDHash, kTCEntryHashSize))
+    if (!active || !raw_ready || memcmp(hash, snapshot.entry.CDHash, kTCEntryHashSize))
         return RC(kTCReturnNotFound);
     token->trustCache = &marker;
     token->trustCacheEntry = &snapshot.entry;
@@ -107,7 +111,7 @@ METHOD(query, umi26_lab_query);
 
 static bool valid(const TrustCacheQueryToken_t *token)
 {
-    return active && token && token->trustCache == &marker &&
+    return active && raw_ready && token && token->trustCache == &marker &&
         token->trustCacheEntry == &snapshot.entry;
 }
 
@@ -128,7 +132,7 @@ umi26_lab_check_uuid(const TrustCacheRuntime_t *runtime, const uint8_t uuid[kUUI
     if (!result) return RC(kTCReturnInvalidArguments);
     *result = NULL;
     if (runtime != &scope || !uuid) return RC(kTCReturnInvalidArguments);
-    if (!active || memcmp(uuid, snapshot.uuid, kUUIDSize)) return RC(kTCReturnNotFound);
+    if (!active || !raw_ready || memcmp(uuid, snapshot.uuid, kUUIDSize)) return RC(kTCReturnNotFound);
     *result = &marker;
     return RC(kTCReturnSuccess);
 }
@@ -137,7 +141,7 @@ METHOD(checkRuntimeForUUID, umi26_lab_check_uuid);
 LOCAL TCReturn_t
 umi26_lab_get_uuid(const TrustCache_t *cache, uint8_t uuid[kUUIDSize])
 {
-    if (!active || cache != &marker || !uuid) return RC(kTCReturnInvalidArguments);
+    if (!active || !raw_ready || cache != &marker || !uuid) return RC(kTCReturnInvalidArguments);
     memcpy(uuid, snapshot.uuid, kUUIDSize);
     return RC(kTCReturnSuccess);
 }
@@ -156,6 +160,8 @@ ATTRIBUTE(queryGetFlags, uint64_t, snapshot.entry.flags);
 ATTRIBUTE(queryGetConstraintCategory, uint8_t, snapshot.entry.constraintCategory);
 ATTRIBUTE(queryGetCapabilities, TCCapabilities_t, kTCCapabilityHashType |
     kTCCapabilityFlags | kTCCapabilityConstraintsCategory);
+
+#include "umi_lab_load.h"
 
 static void sample_cases(uint8_t *file)
 {
@@ -189,7 +195,8 @@ static void sample_cases(uint8_t *file)
     CHECK(umi26_verify_sample(&msg, sample_signature, file) == FILE_HASH);
     file[49552] ^= 1;
     CHECK(!active && umi26_lab_query(&scope, kTCQueryTypeAll, key, &token).error == kTCReturnNotFound);
-    CHECK(umi26_verify_sample(&msg, sample_signature, file) == GOOD);
+    load_cases(key);
+    if (!umi26_signed_result[7]) return;
     CHECK(umi26_verify_sample(&msg, sample_signature, file) == BUSY);
     CHECK(payload_matches());
     /* Only the negative type checks in XNU's public load API. These four
@@ -234,7 +241,8 @@ LOCAL void umi26_signed_probe(void)
     uint8_t *file = kalloc_data(sizeof(sample_program), Z_WAITOK);
     if (!file) return;
     sample_cases(file);
-    active = false;
+    active = raw_ready = false;
+    bzero(&raw_copy, sizeof(raw_copy));
     bzero(&snapshot, sizeof(snapshot));
     kfree_data(file, sizeof(sample_program));
 }

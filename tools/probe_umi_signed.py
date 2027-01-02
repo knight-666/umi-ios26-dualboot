@@ -1,4 +1,4 @@
-"""Run a fixed, signed test record and read-only v4 queries in disposable QEMU.
+"""Exercise isolated v4 call shapes and a signed test record in disposable QEMU.
 
 No Apple trust cache is installed or exported. No Image4 manifest, issuer
 credentials, service registration, or executable launch is involved.
@@ -103,7 +103,8 @@ def library(archive, tmp):
 def build(tree, report, tmp, ld, nm, disk, archive):
     samples = sample_data(read_program(disk))
     samples["sample_payload"] = lab_payload(samples)
-    (tmp / "umi_im4p.h").write_bytes((heap.ROOT / "tests/umi_im4p.h").read_bytes())
+    for name in ("umi_im4p.h", "umi_lab_load.h"):
+        (tmp / name).write_bytes((heap.ROOT / "tests" / name).read_bytes())
     objects = library(archive, tmp)
     with (tmp / "lab_samples.h").open("x", encoding="ascii") as header:
         for name, data in samples.items():
@@ -118,9 +119,11 @@ def build(tree, report, tmp, ld, nm, disk, archive):
     probe = tmp / "umi_signed_query.o"
     imports = heap.names(nm, probe, "-guj")
     require(SIGNATURE in imports and imports <= (heap.NEW |
-            {SIGNATURE, GATE, "_SHA256_Init", "_SHA256_Update", "_SHA256_Final",
+            {SIGNATURE, GATE, "_SecureDTLookupEntry", "_SecureDTGetProperty", "_ml_vtophys",
+             "_SHA256_Init", "_SHA256_Update", "_SHA256_Final",
              "___stack_chk_guard", "___stack_chk_fail", "_bzero", "_memcmp", "_memmove", "_memcpy", "_memset"}), "unexpected probe dependency")
     heap.link_virt(tree / "BUILD/obj/RELEASE_ARM64_UMI", report, tmp, ld, nm, [probe, *objects])
+    return samples["sample_message"][80:]
 
 
 EXTRACT, CONSTRUCT = "_umi26_lab_extract", "_umi26_lab_construct"
@@ -132,68 +135,127 @@ PRECHECK = ((EXTRACT, CONSTRUCT, MATCH, MODULE, CAPS, MODULE, EXTRACT, MODULE, C
 BIND = (EXTRACT, CONSTRUCT, MATCH, MODULE) * 2
 GATE = "_load_trust_cache_with_type"
 TYPES = (0, 1, 2, 255)
-COUNTS = ("_num_static_trust_caches", "_num_engineering_trust_caches")
+COUNTS = ("_num_static_trust_caches", "_num_engineering_trust_caches", "_num_loadable_trust_caches")
 REJECTIONS = (GATE, "return gate") * len(TYPES)
 
 
+HANDOFF, RANGE = "_umi26_lab_handoff", "_umi26_lab_range"
+PACKET, RAW = "_umi26_lab_load", "_umi26_lab_load_module"
+# (type, final length, error byte). Component 1 is load, 0 is loadModule.
+EXPECT = {
+    PACKET: ((0, 192, 0x25), (255, 191, 0x25), (255, 192, 0x22),
+             (255, 192, 0x27), (255, 192, 0), (255, 192, 0x23)),
+    RAW: ((255, 48, 0x27), (0, 48, 0x25), (255, 47, 0x25),
+          (255, 48, 0x22), (255, 48, 0), (255, 48, 0x23)),
+}
+RAW_CALL = (RAW, "return lab")
+PACKET_CALL = (PACKET, "return lab")
+LOADS = ((HANDOFF, RANGE, RANGE, RANGE) + RAW_CALL + PACKET_CALL * 2
+         + (PACKET, EXTRACT, CONSTRUCT, "return lab")
+         + (PACKET, EXTRACT, CONSTRUCT, VERIFY, SIGNATURE, "return lab") * 2
+         + PACKET_CALL + RAW_CALL * 3 + (QUERY,) + RAW_CALL * 2)
+
+
 class Monitor:
+    expected = EXPECT
+    gate_count = len(TYPES)
+    final_status = (1, 9, 1, 1, 1, 1, 1, 1)
     events = (START, *PRECHECK, QUERY) + (VERIFY, SIGNATURE) * 7 + (
-        QUERY, VERIFY, SIGNATURE, VERIFY, *BIND, *REJECTIONS, QUERY, TYPE, QUERY, TOKEN, TOKEN, LOOKUP, UUID,
+        QUERY, *LOADS, VERIFY, *BIND, *REJECTIONS, QUERY, TYPE, QUERY, TOKEN, TOKEN, LOOKUP, UUID,
         LOOKUP, *ATTRS, TYPE, TOKEN)
-    points = (set(events) - {"return gate"}) | {
+    points = (set(events) - {"return gate", "return lab"}) | {
         "_amfi_core_entitlements_register", "_mac_policy_register", "_xnu_load_trust_cache"}
     split = boot.EXPECTED.index("_umi26_trust_sample")
     sequence = boot.EXPECTED[:split] + events + boot.EXPECTED[split:]
 
     def __init__(self):
         self.calls = 0
+        self.loads = {name: 0 for name in self.expected}
         self.pending = None
+        self.origin = None
 
     def returned(self, cpu, event):
-        require(event == "return gate" and self.pending and cpu.reg(32) == self.pending and
-                (cpu.reg(0) & 0xffffffff) == 4, "expected KERN_INVALID_ARGUMENT")
+        require(self.pending and cpu.reg(32) == self.pending, "unexpected return address")
+        value = cpu.reg(0) & 0xffffffff
+        if self.origin == GATE:
+            require(event == "return gate" and value == 4, "expected KERN_INVALID_ARGUMENT")
+            self.calls += 1
+        else:
+            name = self.origin
+            error = self.expected[name][self.loads[name]][2]
+            require(event == "return lab" and value == (error << 8 | int(name == PACKET)),
+                    "unexpected lab component or error")
+            self.loads[name] += 1
         require(cpu.packet(f"z1,{self.pending:x},4") == "OK", "cannot remove return watch")
-        self.pending = None
-        self.calls += 1
+        self.pending = self.origin = None
 
     def check(self, cpu, syms, name, points):
+        if name in self.expected:
+            index = self.loads[name]
+            require(index < len(self.expected[name]), "extra lab call")
+            kind, length, _ = self.expected[name][index]
+            require(cpu.reg(1) == kind and cpu.reg(6 if name == PACKET else 4) == length
+                    and all(cpu.reg(r) for r in (0, 2, 3)), "invalid v4 load arguments")
+            if name == PACKET:
+                require(cpu.reg(4) == 75 and cpu.reg(5), "invalid lab packet or proof")
         if name == GATE:
-            require(self.pending is None and self.calls < len(TYPES) and
+            require(self.pending is None and self.calls < self.gate_count and
                     cpu.reg(0) == TYPES[self.calls] and cpu.reg(2) == 75 and cpu.reg(4) == 13 and
                     cpu.reg(5) == cpu.reg(6) == 0, "unexpected trust cache load request")
+        if name == GATE or name in self.expected:
+            require(self.pending is None, "nested loader")
+            self.origin = name
             pc = cpu.reg(30)
             require(mm.BASE + mm.LOAD - mm.PHYS <= pc < mm.BASE + mm.TREE - mm.PHYS
                     and pc % 4 == 0 and pc not in points, "unexpected type-check return")
             require(cpu.packet(f"Z1,{pc:x},4") == "OK", "cannot monitor type-check return")
             self.pending = pc
         if name in (START, "_umi26_trust_sample", "_trust_cache_runtime_init", "_panic"):
-            require(self.pending is None and self.calls == (0 if name == START else len(TYPES)),
+            require(self.pending is None and self.calls == (0 if name == START else self.gate_count),
                     "missing type rejection evidence")
+            require(all(self.loads[k] == (0 if name == START else len(v)) for k, v in self.expected.items()),
+                    "missing lab calls")
             require(all(cpu.read(syms[s], 4) == bytes(4) for s in COUNTS),
-                    "unexpected static or engineering cache")
-            result = struct.unpack("<6I", cpu.read(syms[RESULT], 24))
-            require(result == ((0,)*6 if name == START else (1, 8, 1, 1, 1, 1)),
+                    "unexpected system cache")
+            result = struct.unpack("<8I", cpu.read(syms[RESULT], 32))
+            require(result == ((0,)*8 if name == START else self.final_status),
                     f"unexpected test status {result}")
             for slot in ("_img4if", "_amfi", "_libCoreEntitlements"):
                 require(cpu.read(syms[slot], 8) == bytes(8), "unexpected service registration")
+
+
+class Mismatch(Monitor):
+    # The real handoff bytes disagree with the valid signed record. No raw
+    # success, no duplicate and no positive lookup may follow this rejection.
+    expected = {PACKET: EXPECT[PACKET], RAW: EXPECT[RAW][:4] + ((255, 48, 0x22),)}
+    gate_count = 0
+    final_status = (2, 9, 1, 0, 0, 1, 1, 0)
+    events = Monitor.events[:Monitor.events.index(HANDOFF)] + LOADS[:-2] + (QUERY, LOOKUP)
+    sequence = boot.EXPECTED[:Monitor.split] + events + boot.EXPECTED[Monitor.split:]
 
 
 def run(args):
     code = mm.secondary_code(args.loader.read_bytes())
     with tempfile.TemporaryDirectory() as where:
         tmp = Path(where).resolve()
-        build(args.tree.resolve(), args.report.resolve(), tmp, args.ld, args.nm, args.disk, args.archive)
+        raw = build(args.tree.resolve(), args.report.resolve(), tmp, args.ld, args.nm, args.disk, args.archive)
+        altered = bytearray(raw)
+        altered[25] ^= 1  # distinct from the in-guest negative control
         for label in ("direct", "combined"):
             path = tmp / "standalone" / (label + ".macho")
             lines = subprocess.check_output([args.nm, path], text=True).splitlines()
             syms, end = boot.symbols_from(lines, Monitor.points | {RESULT, "_libCoreEntitlements", *COUNTS})
             for mib in (2047, 6335):
                 size = mib << 20
-                ram, efi, _ = mm.prepare(path.read_bytes(), syms, size, code, virt=True)
+                ram, efi, _ = mm.prepare(path.read_bytes(), syms, size, code, virt=True, lab_module=raw)
                 with mm.guest_session(args.qemu, ram, efi, size, True) as cpu:
                     boot.observe(cpu, syms, end, ram, monitor=Monitor())
                 print(f"PASS {label} {mib} MiB: lab Ed25519, 7 negative records, "
-                      "1 verified sample, IM4P subset, 13 v4 methods, 4 XNU type rejections", flush=True)
+                      "1 verified sample, private ADT, 15 lab v4 methods, 4 XNU type rejections", flush=True)
+                ram, efi, _ = mm.prepare(path.read_bytes(), syms, size, code, virt=True, lab_module=bytes(altered))
+                with mm.guest_session(args.qemu, ram, efi, size, True) as cpu:
+                    boot.observe(cpu, syms, end, ram, monitor=Mismatch())
+                print(f"PASS {label} {mib} MiB: altered ADT rejected, CDHash and UUID absent", flush=True)
     print("BLOCKED: no Image4 or AMFI registration. No Apple signature or user launch.")
     return 3
 

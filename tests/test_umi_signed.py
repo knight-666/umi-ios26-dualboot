@@ -15,7 +15,7 @@ class SignedTests(unittest.TestCase):
     def test_expected_execution(self):
         path = signed.Monitor.sequence
         self.assertEqual(tuple(event for event in path if event in signed.boot.POINTS), signed.boot.EXPECTED)
-        for name, count in ((signed.SIGNATURE, 8), (signed.VERIFY, 9), (signed.QUERY, 4),
+        for name, count in ((signed.SIGNATURE, 9), (signed.VERIFY, 10), (signed.QUERY, 5),
                             (signed.TOKEN, 3), (signed.LOOKUP, 2), (signed.UUID, 1)):
             self.assertEqual(path.count(name), count)
         for name in signed.ATTRS:
@@ -25,7 +25,7 @@ class SignedTests(unittest.TestCase):
 
     def test_extraction_cannot_replace_signature_evidence(self):
         path = signed.Monitor.sequence
-        for name, count in ((signed.EXTRACT, 17), (signed.CONSTRUCT, 8), (signed.MODULE, 5),
+        for name, count in ((signed.EXTRACT, 20), (signed.CONSTRUCT, 11), (signed.MODULE, 5),
                             (signed.CAPS, 2), (signed.MATCH, 3), (signed.TYPE, 2)):
             self.assertEqual(path.count(name), count)
         initial = path.index(signed.START) + 1
@@ -36,6 +36,82 @@ class SignedTests(unittest.TestCase):
         self.assertLess(path.index(signed.SIGNATURE), path.index(signed.TYPE))
         self.assertNotIn("_amfi_interface_register", path)
         self.assertNotIn("_img4_interface_register", path)
+
+    def test_private_handoff(self):
+        mm = signed.mm
+        data = bytes(range(48))
+        for size in (2047 << 20, 6335 << 20):
+            tree = mm.guest_tree(mm.PHYS, size, virt=True, tree_pa=mm.TREE, lab_module=data)
+            pos = tree.index(b"UMI-Lab-Range")
+            self.assertEqual(struct.unpack_from("<I", tree, pos + 32), (16,))
+            phys, length = struct.unpack_from("<QQ", tree, pos + 36)
+            self.assertEqual(phys - mm.TREE, tree.index(b"UMI-Lab-Bytes") + 36)
+            self.assertEqual(length, 56)
+            self.assertEqual(tree[phys-mm.TREE:phys-mm.TREE+length], struct.pack("<II", 1, 8) + data)
+            self.assertNotIn(b"TrustCache", tree)
+            self.assertNotIn(b"UMI-Lab-", mm.guest_tree(mm.PHYS, size, virt=True))
+        for virt, pa, mod in ((False, mm.TREE, data), (True, None, data), (True, mm.TREE+1, data),
+                              (True, mm.TREE, data[:-1]), (True, mm.TREE, data+b"x")):
+            with self.assertRaises(ValueError):
+                mm.guest_tree(mm.PHYS, size, virt=virt, tree_pa=pa, lab_module=mod)
+
+    def test_lab_call_frames(self):
+        path = signed.Monitor.sequence
+        self.assertEqual(path.count("return lab"), 12)
+        self.assertEqual(path.count(signed.HANDOFF), 1)
+        self.assertNotIn("return lab", signed.Monitor.points)
+        self.assertNotIn("_load_static_trust_cache", path)
+        for name, cases in signed.EXPECT.items():
+            self.assertEqual(path.count(name), 6)
+            self.assertEqual(sum(rc == 0 for _, _, rc in cases), 1)
+            for i, (kind, length, error) in enumerate(cases):
+                for fault in ("none", "type", "size", "result", "component"):
+                    with self.subTest(name=name, i=i, fault=fault):
+                        monitor = signed.Monitor()
+                        monitor.loads[name] = i
+                        cpu = Mock()
+                        cpu.packet.return_value = "OK"
+                        pc = signed.mm.BASE + signed.mm.LOAD - signed.mm.PHYS + 4096
+                        regs = {0: 1, 1: kind ^ (fault == "type"), 2: 1, 3: 1, 4: 75,
+                                5: 1, 30: pc, 32: pc}
+                        regs[6 if name == signed.PACKET else 4] = length - (fault == "size")
+                        cpu.reg.side_effect = regs.__getitem__
+
+                        def run():
+                            monitor.check(cpu, {}, name, {})
+                            regs[0] = ((error ^ (fault == "result")) << 8 |
+                                       ((name == signed.PACKET) ^ (fault == "component")))
+                            monitor.returned(cpu, "return lab")
+                            self.assertEqual(monitor.loads[name], i + 1)
+                            self.assertIsNone(monitor.pending)
+
+                        if fault == "none":
+                            run()
+                        else:
+                            with self.assertRaises(ValueError):
+                                run()
+
+    def test_handoff_mismatch_stays_unpublished(self):
+        blocked = signed.Mismatch()
+        self.assertEqual(tuple(n for n in blocked.sequence if n in signed.boot.POINTS), signed.boot.EXPECTED)
+        self.assertEqual(blocked.events[-4:], (signed.RAW, "return lab", signed.QUERY, signed.LOOKUP))
+        self.assertEqual(blocked.events.count(signed.RAW), 5)
+        self.assertEqual(blocked.events.count(signed.PACKET), 6)
+        self.assertTrue(all(case[2] != 0 for case in blocked.expected[signed.RAW]))
+        self.assertNotIn(signed.GATE, blocked.sequence)
+        self.assertNotIn(signed.TOKEN, blocked.sequence)
+        self.assertEqual(blocked.points, signed.Monitor.points)
+        syms = {signed.RESULT: 64, "_img4if": 128, "_amfi": 136, "_libCoreEntitlements": 144}
+        syms.update(dict(zip(signed.COUNTS, (152, 156, 160))))
+        blocked.loads = {k: len(v) for k, v in blocked.expected.items()}
+        cpu = Mock()
+        for state in (blocked.final_status, signed.Monitor.final_status, (2, 9, 1, 1, 0, 1, 1, 0)):
+            cpu.read.side_effect = lambda addr, n: struct.pack("<8I", *state) if addr == 64 else bytes(n)
+            if state == blocked.final_status:
+                blocked.check(cpu, syms, "_panic", {})
+            else:
+                with self.assertRaises(ValueError):
+                    blocked.check(cpu, syms, "_panic", {})
 
     def test_type_checks_cannot_reach_system_loader(self):
         self.assertIn("_xnu_load_trust_cache", signed.Monitor.points)
@@ -68,15 +144,16 @@ class SignedTests(unittest.TestCase):
 
     def test_counters_and_registration_slots(self):
         syms = {signed.RESULT: 64, "_img4if": 128, "_amfi": 136, "_libCoreEntitlements": 144}
-        syms.update(dict(zip(signed.COUNTS, (152, 156))))
+        syms.update(dict(zip(signed.COUNTS, (152, 156, 160))))
         monitor = signed.Monitor()
         for name in (signed.START, "_umi26_trust_sample", "_trust_cache_runtime_init", "_panic"):
             monitor.calls = 0 if name == signed.START else 4
-            counts = (0,) * 6 if name == signed.START else (1, 8, 1, 1, 1, 1)
-            for bad in (None, *range(6), 128, 136, 144, 152, 156):
+            monitor.loads = {k: 0 if name == signed.START else 6 for k in signed.EXPECT}
+            counts = (0,) * 8 if name == signed.START else (1, 9, 1, 1, 1, 1, 1, 1)
+            for bad in (None, *range(8), 128, 136, 144, 152, 156, 160):
                 cpu = Mock()
                 values = [v + (i == bad) for i, v in enumerate(counts)]
-                cpu.read.side_effect = lambda addr, n: (struct.pack("<6I", *values) if addr == 64
+                cpu.read.side_effect = lambda addr, n: (struct.pack("<8I", *values) if addr == 64
                                                          else int(addr == bad).to_bytes(n, "little"))
                 if bad is None:
                     monitor.check(cpu, syms, name, {})
