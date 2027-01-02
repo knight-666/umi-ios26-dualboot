@@ -6,6 +6,7 @@
 #include <libkern/libkern.h>
 #include <kern/startup.h>
 #include <kern/kalloc.h>
+#include <sys/trust_caches.h>
 #include <libkern/crypto/sha2.h>
 #include <libkern/img4/interface.h>
 #include <libkern/amfi/amfi.h>
@@ -43,7 +44,8 @@ static const TrustCache_t marker = { .type = kTCTypeInvalid };
 static const TrustCacheRuntime_t scope = { 0 };
 static struct record snapshot;
 static bool active;
-volatile uint32_t umi26_signed_result[5];
+volatile uint32_t umi26_signed_result[6];
+#include "umi_im4p.h"
 
 enum outcome { GOOD, SIGNATURE, SCHEMA, DIRECTORY, PAGE_HASH, FILE_HASH, BUSY };
 
@@ -148,6 +150,7 @@ METHOD(getUUID, umi26_lab_get_uuid);
         return RC(kTCReturnSuccess); \
     } \
     METHOD(method, lab_##method)
+ATTRIBUTE(queryGetTCType, TCType_t, token->trustCache->type);
 ATTRIBUTE(queryGetHashType, uint8_t, snapshot.entry.hashType);
 ATTRIBUTE(queryGetFlags, uint64_t, snapshot.entry.flags);
 ATTRIBUTE(queryGetConstraintCategory, uint8_t, snapshot.entry.constraintCategory);
@@ -160,6 +163,8 @@ static void sample_cases(uint8_t *file)
     uint8_t sig[64], key[32], uuid[16];
     TrustCacheQueryToken_t token, miss;
     const TrustCache_t *found = NULL;
+    payload_cases();
+    if (umi26_signed_result[5] != 1) return;
     memcpy(&msg, sample_message, sizeof(msg));
     memcpy(file, sample_program, sizeof(sample_program));
     digest(file + 49576, 520, key);
@@ -186,7 +191,21 @@ static void sample_cases(uint8_t *file)
     CHECK(!active && umi26_lab_query(&scope, kTCQueryTypeAll, key, &token).error == kTCReturnNotFound);
     CHECK(umi26_verify_sample(&msg, sample_signature, file) == GOOD);
     CHECK(umi26_verify_sample(&msg, sample_signature, file) == BUSY);
+    CHECK(payload_matches());
+    /* Only the negative type checks in XNU's public load API. These four
+     * types cannot use that API. The sentinel is not a signed manifest.
+     * No call to the underlying loader or policy is expected or allowed. */
+    static const uint8_t sentinel[] = "UMI LAB ONLY";
+    static const TCType_t excluded[] = {
+        kTCTypeStatic, kTCTypeEngineering, kTCTypeLegacy, kTCTypeInvalid
+    };
+    for (unsigned i = 0; i < sizeof(excluded)/sizeof(excluded[0]); ++i) {
+        CHECK(load_trust_cache_with_type(excluded[i], sample_payload, sizeof(sample_payload),
+            sentinel, sizeof(sentinel), NULL, 0) == KERN_INVALID_ARGUMENT);
+    }
     CHECK(!umi26_lab_query(&scope, kTCQueryTypeAll, key, &token).error);
+    TCType_t type = 0;
+    CHECK(!lab_queryGetTCType(&token, &type).error && type == kTCTypeInvalid);
     key[0] ^= 1;
     miss = token;
     CHECK(umi26_lab_query(&scope, kTCQueryTypeAll, key, &miss).error == kTCReturnNotFound &&
@@ -205,6 +224,7 @@ static void sample_cases(uint8_t *file)
     CHECK(!lab_queryGetConstraintCategory(&token, &category).error && category == 0);
     CHECK(!lab_queryGetCapabilities(&token, &caps).error && caps == 7);
     active = false;
+    CHECK(lab_queryGetTCType(&token, &type).error == kTCReturnInvalidArguments);
     CHECK(umi26_lab_query_uuid(&token, uuid).error == kTCReturnInvalidArguments);
     umi26_signed_result[0] = 1;
 }

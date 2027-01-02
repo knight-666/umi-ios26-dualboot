@@ -56,6 +56,21 @@ def sample_data(program):
             "malformed_signature": key.sign(message[:-1] + b"\x01")}
 
 
+def lab_payload(samples):
+    """Encode only the uncompressed lab IM4P subset. No manifest or trust grant."""
+    from pyasn1.codec.der import encoder
+    from pyasn1.type import char, univ
+    message = samples["sample_message"]
+    require(len(message) == 128 and message.startswith(DOMAIN), "expected lab record")
+    fields = univ.Sequence()
+    for pos, text in enumerate(("IM4P", "umil", "UMI26 LAB")):
+        fields.setComponentByPosition(pos, char.IA5String(text))
+    fields.setComponentByPosition(3, univ.OctetString(message[80:]))
+    result = encoder.encode(fields)
+    require(len(result) == 75 and result[27:] == message[80:], "unexpected lab DER encoding")
+    return result
+
+
 def read_program(disk):
     fixture.inspect_disk(disk)
     with disk.open("rb") as stream:
@@ -87,6 +102,8 @@ def library(archive, tmp):
 
 def build(tree, report, tmp, ld, nm, disk, archive):
     samples = sample_data(read_program(disk))
+    samples["sample_payload"] = lab_payload(samples)
+    (tmp / "umi_im4p.h").write_bytes((heap.ROOT / "tests/umi_im4p.h").read_bytes())
     objects = library(archive, tmp)
     with (tmp / "lab_samples.h").open("x", encoding="ascii") as header:
         for name, data in samples.items():
@@ -101,23 +118,61 @@ def build(tree, report, tmp, ld, nm, disk, archive):
     probe = tmp / "umi_signed_query.o"
     imports = heap.names(nm, probe, "-guj")
     require(SIGNATURE in imports and imports <= (heap.NEW |
-            {SIGNATURE, "_SHA256_Init", "_SHA256_Update", "_SHA256_Final",
+            {SIGNATURE, GATE, "_SHA256_Init", "_SHA256_Update", "_SHA256_Final",
              "___stack_chk_guard", "___stack_chk_fail", "_bzero", "_memcmp", "_memmove", "_memcpy", "_memset"}), "unexpected probe dependency")
     heap.link_virt(tree / "BUILD/obj/RELEASE_ARM64_UMI", report, tmp, ld, nm, [probe, *objects])
 
 
+EXTRACT, CONSTRUCT = "_umi26_lab_extract", "_umi26_lab_construct"
+MODULE, CAPS = "_umi26_lab_get_module", "_umi26_lab_caps"
+MATCH, TYPE = "_umi26_lab_match", "_lab_queryGetTCType"
+# The last five malformed payloads have correct DER and invalid module fields.
+PRECHECK = ((EXTRACT, CONSTRUCT, MATCH, MODULE, CAPS, MODULE, EXTRACT, MODULE, CAPS, EXTRACT)
+            + (EXTRACT,) * 7 + (EXTRACT, CONSTRUCT) * 5)
+BIND = (EXTRACT, CONSTRUCT, MATCH, MODULE) * 2
+GATE = "_load_trust_cache_with_type"
+TYPES = (0, 1, 2, 255)
+COUNTS = ("_num_static_trust_caches", "_num_engineering_trust_caches")
+REJECTIONS = (GATE, "return gate") * len(TYPES)
+
+
 class Monitor:
-    events = (START, QUERY) + (VERIFY, SIGNATURE) * 7 + (
-        QUERY, VERIFY, SIGNATURE, VERIFY, QUERY, QUERY, TOKEN, TOKEN, LOOKUP, UUID,
-        LOOKUP, *ATTRS, TOKEN)
-    points = set(events) | {"_amfi_core_entitlements_register", "_mac_policy_register"}
+    events = (START, *PRECHECK, QUERY) + (VERIFY, SIGNATURE) * 7 + (
+        QUERY, VERIFY, SIGNATURE, VERIFY, *BIND, *REJECTIONS, QUERY, TYPE, QUERY, TOKEN, TOKEN, LOOKUP, UUID,
+        LOOKUP, *ATTRS, TYPE, TOKEN)
+    points = (set(events) - {"return gate"}) | {
+        "_amfi_core_entitlements_register", "_mac_policy_register", "_xnu_load_trust_cache"}
     split = boot.EXPECTED.index("_umi26_trust_sample")
     sequence = boot.EXPECTED[:split] + events + boot.EXPECTED[split:]
 
+    def __init__(self):
+        self.calls = 0
+        self.pending = None
+
+    def returned(self, cpu, event):
+        require(event == "return gate" and self.pending and cpu.reg(32) == self.pending and
+                (cpu.reg(0) & 0xffffffff) == 4, "expected KERN_INVALID_ARGUMENT")
+        require(cpu.packet(f"z1,{self.pending:x},4") == "OK", "cannot remove return watch")
+        self.pending = None
+        self.calls += 1
+
     def check(self, cpu, syms, name, points):
+        if name == GATE:
+            require(self.pending is None and self.calls < len(TYPES) and
+                    cpu.reg(0) == TYPES[self.calls] and cpu.reg(2) == 75 and cpu.reg(4) == 13 and
+                    cpu.reg(5) == cpu.reg(6) == 0, "unexpected trust cache load request")
+            pc = cpu.reg(30)
+            require(mm.BASE + mm.LOAD - mm.PHYS <= pc < mm.BASE + mm.TREE - mm.PHYS
+                    and pc % 4 == 0 and pc not in points, "unexpected type-check return")
+            require(cpu.packet(f"Z1,{pc:x},4") == "OK", "cannot monitor type-check return")
+            self.pending = pc
         if name in (START, "_umi26_trust_sample", "_trust_cache_runtime_init", "_panic"):
-            result = struct.unpack("<5I", cpu.read(syms[RESULT], 20))
-            require(result == ((0,)*5 if name == START else (1, 8, 1, 1, 1)),
+            require(self.pending is None and self.calls == (0 if name == START else len(TYPES)),
+                    "missing type rejection evidence")
+            require(all(cpu.read(syms[s], 4) == bytes(4) for s in COUNTS),
+                    "unexpected static or engineering cache")
+            result = struct.unpack("<6I", cpu.read(syms[RESULT], 24))
+            require(result == ((0,)*6 if name == START else (1, 8, 1, 1, 1, 1)),
                     f"unexpected test status {result}")
             for slot in ("_img4if", "_amfi", "_libCoreEntitlements"):
                 require(cpu.read(syms[slot], 8) == bytes(8), "unexpected service registration")
@@ -131,14 +186,14 @@ def run(args):
         for label in ("direct", "combined"):
             path = tmp / "standalone" / (label + ".macho")
             lines = subprocess.check_output([args.nm, path], text=True).splitlines()
-            syms, end = boot.symbols_from(lines, Monitor.points | {RESULT, "_libCoreEntitlements"})
+            syms, end = boot.symbols_from(lines, Monitor.points | {RESULT, "_libCoreEntitlements", *COUNTS})
             for mib in (2047, 6335):
                 size = mib << 20
                 ram, efi, _ = mm.prepare(path.read_bytes(), syms, size, code, virt=True)
                 with mm.guest_session(args.qemu, ram, efi, size, True) as cpu:
                     boot.observe(cpu, syms, end, ram, monitor=Monitor())
                 print(f"PASS {label} {mib} MiB: lab Ed25519, 7 negative records, "
-                      "1 verified sample, CDHash and UUID queries", flush=True)
+                      "1 verified sample, IM4P subset, 13 v4 methods, 4 XNU type rejections", flush=True)
     print("BLOCKED: no Image4 or AMFI registration. No Apple signature or user launch.")
     return 3
 
