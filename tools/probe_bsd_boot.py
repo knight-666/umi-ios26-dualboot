@@ -39,7 +39,8 @@ NEEDED = set(POINTS) | {"__start", "_start_first_cpu", "_umi26_live", "_img4if",
 IMAGE4_MESSAGE = b"image4 interface not available @%s:%d\0"
 
 
-def symbols_from(lines):
+def symbols_from(lines, extra=()):
+    needed = NEEDED.union(extra)
     syms = {}
     addresses = set()
     for line in lines:
@@ -53,32 +54,47 @@ def symbols_from(lines):
             continue
         value = int(fields[0], 16)
         addresses.add(value)
-        if name in NEEDED:
+        if name in needed:
             mm.require(name not in syms and value not in syms.values(), "ambiguous boot symbol")
             mm.require(mm.BASE + mm.LOAD - mm.PHYS <= value < mm.BASE + mm.TREE - mm.PHYS
                        and value % 4 == 0, "unaligned or misplaced boot symbol")
             syms[name] = value
-    mm.require(syms.keys() == NEEDED, "missing BSD startup or diagnostic symbols")
+    mm.require(syms.keys() == needed, "missing BSD startup or diagnostic symbols")
     start = syms["_trust_cache_runtime_init"]
     end = min((a for a in addresses if a > start), default=0)
     mm.require(start < end <= start + 4096, "ambiguous trust-cache function extent")
     return syms, end
 
 
-def observe(cpu, syms, trust_end, ram):
+def observe(cpu, syms, trust_end, ram, *, monitor=None):
     """Require evidence of the specific blocked path, not merely an absent BSD marker."""
     message = ram.find(IMAGE4_MESSAGE)
     mm.require(message >= 0 and ram.count(IMAGE4_MESSAGE) == 1, "unknown panic format")
     points = {syms[name]: name for name in POINTS}
+    sequence = EXPECTED
+    if monitor is not None:
+        points.update({syms[name]: name for name in monitor.points})
+        sequence = monitor.sequence
+        mm.require(tuple(n for n in sequence if n in POINTS) == EXPECTED,
+                   "monitor changed the required BSD startup sequence")
     cpu.start()
     for pc in points:
         mm.require(cpu.packet(f"Z1,{pc:x},4") == "OK", "cannot monitor startup")
     seen = []
-    for expected in EXPECTED:
-        mm.require(cpu.packet("c").startswith("T05"), "guest exited or signal changed")
+    at_entry = False
+    for expected in sequence:
+        if not at_entry:
+            mm.require(cpu.packet("c").startswith("T05"), "guest exited or signal changed")
+        at_entry = False
+        if monitor is not None and expected.startswith("return "):
+            monitor.returned(cpu, expected)
+            seen.append(expected)
+            continue
         name = points.get(cpu.reg(32), "unknown")
         mm.require(name == expected, f"unexpected startup stop {name}, expected {expected}")
         seen.append(name)
+        if monitor is not None:
+            monitor.check(cpu, syms, name, points)
         if name == "_proc_ro_alloc":
             # task_init constructs kernel_task first. Only bsd_init later
             # supplies both kernproc and its process-specific RO data.
@@ -97,8 +113,10 @@ def observe(cpu, syms, trust_end, ram):
             return tuple(seen)
         # Step the original instruction in TCG. Hardware breakpoints stay
         # installed, so repeated entry is observable and cannot pass silently.
-        mm.require(cpu.packet("s").startswith("T05") and cpu.reg(32) not in points,
-                   "unexpected single-step stop")
+        mm.require(cpu.packet("s").startswith("T05"), "unexpected single-step stop")
+        # A one-instruction bootstrap trampoline can land directly on the
+        # next watched entry. Check that PC against the exact next event.
+        at_entry = cpu.reg(32) in points
     raise ValueError("missing panic evidence")
 
 

@@ -66,6 +66,25 @@ class BootTests(unittest.TestCase):
         self.assertEqual(guest.watched, {guest.syms[n] for n in boot.POINTS})
         self.assertTrue(guest.finished)
 
+    def test_trampoline_can_step_directly_to_next_entry(self):
+        for target in ("_umi26_irq_selftest", "_panic"):
+            guest = Guest()
+            packet = guest.packet
+
+            def with_branch(request):
+                if request == "s" and guest.pc == guest.syms["_arm_init"]:
+                    guest.stops.pop(0)
+                    guest.pc = guest.syms[target]
+                    return "T05"
+                return packet(request)
+
+            guest.packet = with_branch
+            if target == "_panic":
+                with self.assertRaisesRegex(ValueError, "unexpected startup stop"):
+                    guest.run()
+            else:
+                self.assertEqual(guest.run(), boot.EXPECTED)
+
     def test_premature_repeated_and_other_stops(self):
         for name in (*boot.OTHER, "_panic", "_arm_init"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "unexpected startup"):
