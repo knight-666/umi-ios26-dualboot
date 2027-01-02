@@ -23,7 +23,11 @@ FIELDS = {
     "TrustCache offset": "O(amfi_t, TrustCache)",
     "TrustCache bytes": "sizeof(TrustCacheInterface_t)",
     **{name + " offset": "O(TrustCacheInterface_t, " + name + ")" for name in
-       ("loadModule", "load", "query", "getCapabilities", "constructInvalid", "checkRuntimeForUUID")},
+       ("loadModule", "load", "query", "getCapabilities", "queryGetTCType", "queryGetCapabilities",
+        "queryGetHashType", "queryGetFlags", "queryGetConstraintCategory")},
+    "queryGetUUID offset": "UMI_QUERY_UUID",
+    **{name + " offset": "O(TrustCacheInterface_t, " + name + ")" for name in
+       ("constructInvalid", "extractModule", "getModule", "getUUID", "checkRuntimeForUUID")},
 }
 REPORT = struct.Struct("<" + "I" * len(FIELDS))
 
@@ -31,10 +35,18 @@ REPORT = struct.Struct("<" + "I" * len(FIELDS))
 def read_report(raw):
     if len(raw) != REPORT.size:
         raise ValueError("unexpected ARM64 layout report length")
-    return dict(zip(FIELDS, REPORT.unpack(raw)))
+    fields = dict(zip(FIELDS, REPORT.unpack(raw)))
+    if fields["queryGetUUID offset"] == 0xffffffff:
+        if fields["TrustCache version"] != 3:
+            raise ValueError("missing UUID query in unexpected interface")
+        fields["queryGetUUID offset"] = None
+    return fields
 
 
-def measure(tree, compare=None, target=None):
+def measure(tree, compare=None, target=None, *, amfi_only=False):
+    if amfi_only and compare is None:
+        raise ValueError("AMFI-only comparison needs a reference include root")
+    overlay = HEADERS[:1] if amfi_only else HEADERS
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
         inc = tmp / "include"
@@ -42,7 +54,7 @@ def measure(tree, compare=None, target=None):
         if compare is not None:
             # Only overlay the two local declarations, not a second kernel's
             # configuration, build commands or implementation files.
-            for name in HEADERS:
+            for name in overlay:
                 dest = inc / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes((compare / name).read_bytes())
@@ -52,14 +64,22 @@ def measure(tree, compare=None, target=None):
 #include <libkern/img4/interface.h>
 #include <libkern/amfi/amfi.h>
 #define O(t, f) __builtin_offsetof(t, f)
+#if TRUST_CACHE_INTERFACE_VERSION == 4
+#define UMI_QUERY_UUID O(TrustCacheInterface_t, queryGetUUID)
+#elif TRUST_CACHE_INTERFACE_VERSION == 3
+#define UMI_QUERY_UUID 0xffffffffu
+#else
+#error "unreviewed TrustCache interface"
+#endif
 __attribute__((used,section("__DATA,__umi_layout")))
 const unsigned int layout[] = {
 """ + ",\n".join(FIELDS.values()) + "\n};\n")
         compile_component(tmp, src, tree, inc, "kern_trustcache")
         deps = (tmp / "umi_layout.d").read_text().split()
-        expected = inc if compare is not None else tree / "BUILD/obj/EXPORT_HDRS/libkern"
-        if any(str(expected / name) not in deps for name in HEADERS):
-            raise ValueError("wrong interface header selected")
+        for name in HEADERS:
+            expected = inc if compare is not None and name in overlay else tree / "BUILD/obj/EXPORT_HDRS/libkern"
+            if str(expected / name) not in deps:
+                raise ValueError("wrong interface header selected")
         subprocess.run(["llvm-objcopy", "--dump-section", "__DATA,__umi_layout=layout.bin",
                         "umi_layout.o", "unused.o"], cwd=tmp, check=True)
         result = read_report((tmp / "layout.bin").read_bytes())
@@ -73,7 +93,8 @@ def report(target, candidate):
     different = False
     for field in FIELDS:
         if target[field] != candidate[field]:
-            print(f"{field}: UMI {target[field]}, comparison {candidate[field]}")
+            actual = "absent" if candidate[field] is None else candidate[field]
+            print(f"{field}: UMI {target[field]}, comparison {actual}")
             different = True
     if different:
         print("INCOMPATIBLE: measured interface versions or layouts differ.")
@@ -86,13 +107,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tree", type=Path, help="configured UMI XNU tree")
     parser.add_argument("--compare", type=Path, help="trusted local XNU libkern include root")
+    parser.add_argument("--amfi-only", action="store_true",
+                        help="compare AMFI with target Image4 headers in both measurements")
     args = parser.parse_args()
+    if args.amfi_only and not args.compare:
+        parser.error("--amfi-only requires --compare")
+    if args.amfi_only:
+        print("Inspecting AMFI only. Image4 is from the target in both builds.")
     target = measure(args.tree.resolve())
     if args.compare is None:
         for name, value in target.items():
             print(f"{name}: {value}")
         return 0
-    return report(target, measure(args.tree.resolve(), args.compare.resolve(), target))
+    return report(target, measure(args.tree.resolve(), args.compare.resolve(), target, amfi_only=args.amfi_only))
 
 
 if __name__ == "__main__":

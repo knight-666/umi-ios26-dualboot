@@ -22,9 +22,23 @@ UMI_FIELD(TrustCacheInterface_t, loadModule, 8);
 UMI_FIELD(TrustCacheInterface_t, load, 16);
 UMI_FIELD(TrustCacheInterface_t, query, 24);
 UMI_FIELD(TrustCacheInterface_t, getCapabilities, 32);
+UMI_FIELD(TrustCacheInterface_t, queryGetTCType, 40);
+UMI_FIELD(TrustCacheInterface_t, queryGetCapabilities, 48);
+UMI_FIELD(TrustCacheInterface_t, queryGetHashType, 56);
+UMI_FIELD(TrustCacheInterface_t, queryGetFlags, 64);
+UMI_FIELD(TrustCacheInterface_t, queryGetConstraintCategory, 72);
 UMI_FIELD(TrustCacheInterface_t, queryGetUUID, 80);
 UMI_FIELD(TrustCacheInterface_t, constructInvalid, 88);
 UMI_FIELD(TrustCacheInterface_t, checkRuntimeForUUID, 96);
+UMI_FIELD(TrustCacheInterface_t, extractModule, 104);
+UMI_FIELD(TrustCacheInterface_t, getModule, 112);
+UMI_FIELD(TrustCacheInterface_t, getUUID, 120);
+
+/* This method is absent from the older external API. Check the expected
+ * v4 consumer type separately, without declaring a provider symbol. */
+_Static_assert(kUUIDSize == 16, "review UUID length");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((TrustCacheInterface_t *)0)->queryGetUUID),
+    TCReturn_t (*)(const TrustCacheQueryToken_t *, uint8_t *)), "review queryGetUUID");
 
 UMI_SIZE(TrustCache_t, 40);
 UMI_SIZE(TrustCacheRuntime_t, 40);

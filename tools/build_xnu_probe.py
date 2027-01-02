@@ -120,13 +120,20 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
     bsd = template in ("bsd_init", "kern_mib", "kern_trustcache", "memdev")
     assembly = template == "start"
     subsystem = "osfmk" if template in ("start", "machine_routines", "startup") else ("bsd" if bsd else "pexpert")
+    # Static compatibility check only. Use the target libkern C++ configuration.
+    libcpp = template == "OSDictionary"
+    if libcpp:
+        if src.name != "parser.cpp" or src.parent != tmp or any(
+                (virt, paired, m12, m13, m14, m15, m16, m17, m18, block_driver, disk_probe)):
+            raise ValueError("expected isolated libkern parser check")
+        subsystem = "libkern"
     iokit = template == "IOService"
     if iokit:
         if not (m16 or m17 or m18) or src.name != "IOService.cpp":
             raise ValueError("IOService rebuild is only for diskless scheduler trials")
         subsystem = "iokit"
     config = obj / "RELEASE_ARM64_UMI" / subsystem / "RELEASE"
-    metadata = template + (".cpo.json" if iokit else ".o.json")
+    metadata = template + (".cpo.json" if (iokit or libcpp) else ".o.json")
     record = json.loads((config / metadata).read_text().strip().rstrip(","))
     args = record["arguments"]
     macros = []
@@ -143,6 +150,8 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
                                             text=True).strip()).resolve()
     includes = [board_dir, config, tree / subsystem]
     parts = ["pexpert", "osfmk", "bsd", "libkern", "iokit", "libsa", "security", "san"]
+    if libcpp:
+        parts[:5] = ["libkern", "osfmk", "bsd", "iokit", "pexpert"]
     if bsd:
         parts[:5] = ["bsd", "osfmk", "libkern", "iokit", "pexpert"]
     if iokit:
@@ -188,12 +197,12 @@ def compile_component(tmp, src, tree, board_dir, template, *, virt=False, paired
         warnings.append("-Wno-error=void-pointer-to-int-cast")
     language = ["-x", "assembler-with-cpp"] if assembly else ["-std=gnu11"]
     codegen = ["-mgeneral-regs-only"]
-    if (template == "kern_trustcache" and src.name == "kern_trustcache.c") or template == "startup" or iokit:
+    if (template == "kern_trustcache" and src.name == "kern_trustcache.c") or template == "startup" or iokit or libcpp:
         # This is an existing BSD unit, not early boot assembly. Preserve
         # the original allocation and automatic variable initialization flags.
         codegen = ["-fno-common", "-ftrivial-auto-var-init=zero", "-fno-strict-aliasing",
                    "-fmerge-all-constants", "-fsigned-bitfields", "-momit-leaf-frame-pointer"]
-        if iokit:
+        if iokit or libcpp:
             language = ["-std=gnu++2b", "-fno-use-cxa-atexit", "-fsized-deallocation",
                         "-fapple-kext", "-fc++-static-destructors=none"]
             warnings = ["-Wno-unknown-warning-option", "-Wno-c99-designator",
