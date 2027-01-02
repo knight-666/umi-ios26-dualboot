@@ -11,11 +11,14 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 if __package__:
+    from .trust_arch import select
     from .link_gaps import unresolved
     from .ram_executable import inspect
 else:
+    from trust_arch import select
     from link_gaps import unresolved
     from ram_executable import inspect
 
@@ -106,6 +109,10 @@ def candidate(nm, path, service, kpi, core, gaps):
     kind = header(path, {1, 11})
     refs = set(imports(nm, [path]))
     defs = set(nm_lines(nm, [path], "-gUj"))
+    return dependency_counts(kind, service, refs, defs, kpi, core, gaps)
+
+
+def dependency_counts(kind, service, refs, defs, kpi, core, gaps):
     require(defs or refs, "no external symbols in candidate")
     return {
         "format": "object" if kind == 1 else "kext-bundle",
@@ -119,8 +126,49 @@ def candidate(nm, path, service, kpi, core, gaps):
     }
 
 
-def audit(report, kpi_path, nm="llvm-nm", image4=None, amfi=None):
+def read_slice(path):
+    require(not path.is_symlink() and path.is_file() and 32 <= path.stat().st_size <= MAX_BYTES,
+            "expected a local object or bundle of at most 64 MiB")
+    with path.open("rb") as stream:
+        data, metadata = select(stream.read(MAX_BYTES + 1))
+    return data, metadata
+
+
+def inspect_candidate(nm, path, service, kpi, core, gaps, companions=()):
+    data, metadata = read_slice(path)
+    # nm inspects the exact bytes we checked. No implicit host slice selection.
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = Path(tmp).resolve() / "candidate.o"
+        snapshot.write_bytes(data)
+        result = candidate(nm, snapshot, service, kpi, core, gaps)
+        if companions:
+            require(len(companions) <= 8 and result["format"] == "object", "expected a small object set")
+            objects = [snapshot]
+            for index, other in enumerate(companions):
+                raw, details = read_slice(other)
+                require(details["minimum_ios"] == metadata["minimum_ios"], "mixed deployment versions")
+                item = snapshot.with_name(f"part{index}.o")
+                item.write_bytes(raw)
+                header(item, {1})
+                objects.append(item)
+            refs = set(imports(nm, objects))
+            defs = set()
+            for item in objects:
+                names = set(nm_lines(nm, [item], "-gUj"))
+                require(not defs.intersection(names), "ambiguous group definitions")
+                defs.update(names)
+            summary = dependency_counts(1, service, refs - defs, defs, kpi, core, gaps)
+            summary.update(format="object-set", members=len(objects), internal_names=len(refs & defs))
+            result["group_not_linked"] = summary
+    return {**metadata, **result}
+
+
+def audit(report, kpi_path, nm="llvm-nm", image4=None, amfi=None, companions=None):
     """Inspect the report and original objects in a trusted local UMI lab."""
+    companions = companions or {}
+    inputs = {"image4": image4, "amfi": amfi}
+    require(all(key in inputs and (not items or inputs[key]) for key, items in companions.items()),
+            "companion supplied without its primary object")
     report = report.resolve()
     standalone = report / "standalone"
     kpi = set(kpi_path.read_text().split())
@@ -155,8 +203,11 @@ def audit(report, kpi_path, nm="llvm-nm", image4=None, amfi=None):
         header(path, {1})
     refs = imports(nm, paths)
     require(refs[CONTROL] and all(refs[name] for name in SLOTS), "missing UMI control references")
-    candidates = {service: candidate(nm, path.absolute(), service, kpi, definitions, gaps.keys())
-                  for service, path in (("image4", image4), ("amfi", amfi)) if path is not None}
+    candidates = {
+        service: inspect_candidate(nm, path.absolute(), service, kpi, definitions, gaps.keys(),
+                                   companions.get(service, ()))
+        for service, path in inputs.items() if path is not None
+    }
     return {
         "scope": "umi-arm64-standalone",
         "objects": len(paths), "unresolved_exports": len(gaps),
@@ -174,9 +225,12 @@ def main():
     parser.add_argument("--nm", default="llvm-nm")
     for service in REGISTERS:
         parser.add_argument("--" + service, type=Path, help="optional authorized local ARM64 object or bundle")
+        parser.add_argument("--" + service + "-part", type=Path, action="append", default=[],
+                            help="optional related object, for name comparison only")
     args = parser.parse_args()
     try:
-        result = audit(args.report, args.kpi, args.nm, args.image4, args.amfi)
+        result = audit(args.report, args.kpi, args.nm, args.image4, args.amfi,
+                       {"image4": args.image4_part, "amfi": args.amfi_part})
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))

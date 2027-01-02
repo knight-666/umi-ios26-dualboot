@@ -15,6 +15,7 @@
 | [BSD 组件与根目录挂载](docs/umi-bsd-root.md) | 虚拟机里 XNU 挂上只读测试卷，按路径交替读取两个文件，9,096 字节全部正确。两种坏盘都未挂载。还未进入完整 BSD 初始化。 |
 | [三级 APFS 文件树](docs/umi-apfs-tree.md) | QEMU 中的 XNU 走完 155 个树节点，分 500 批读完 2,000 个文件，核对 900 万字节，回收 2,000 个文件节点。 |
 | [正常 BSD 启动观察](docs/umi-bsd-boot.md) | 四次独立虚拟机启动都在进入 BSD 前报告缺少 Image4 接口。AMFI 也未注册。 |
+| [安全组件架构与注册入口](docs/umi-registration-abi.md) | 新版 XNU 的三个接收入口通过 18 组隔离测试。正常启动仍缺少提供验签服务的组件。 |
 | [预链接扩展清单](docs/umi-prelink-catalogue.md) | 12 次虚拟机启动验证了扩展清单读取、条目登记和早期安全扫描。测试条目没有可执行代码。 |
 | [信任服务依赖](docs/umi-trust-readiness.md) | 旧版参考内核的 AMFI 能单独注册，接口布局不同。目标内核仍缺 Image4 和 AMFI 提供方。 |
 | [APFS 只读测试](docs/umi-apfs-probe.md) | QEMU 中的 XNU 用私有挂载点分别从两张合成盘读出 5,000 字节。更换目录名和文件位置后也能读对。尚未挂载 iOS 系统卷。 |

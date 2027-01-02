@@ -43,6 +43,8 @@
 python3 tools/probe_reference_registration.py "$REFERENCE" --nm "$NM"
 ```
 
+配套的权限解析对象提供了上述三个函数，另有两项依赖在合并内核中没有定义。详见[组件组检查与新版注册入口实测](umi-registration-abi.md)。
+
 ## 怎样复查
 
 使用[本地链接报告](ram-trust.md)和生成它的原始构建目录。报告中的 `objects.list` 指向本地绝对路径，仅在自己信任的构建目录内使用。以下命令只读取文件，调用本地 LLVM 符号工具，不启动手机或虚拟机。
