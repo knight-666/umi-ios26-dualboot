@@ -8,10 +8,15 @@
 extern int vfs_opv_numops;
 #ifdef UMI26_APFS_FIXTURE
 static struct umi26_apfs tree;
+#ifdef UMI26_LARGE_TREE
+#define fixture_mount umi26_tree_mount
+#define fixture_lookup umi26_tree_lookup
+#else
 #define fixture_mount umi26_apfs_mount
 #define fixture_lookup umi26_apfs_lookup
 #define fixture_range umi26_apfs_range
 #define fixture_unmount umi26_apfs_unmount
+#endif
 #else
 static struct umi26_fat tree;
 #define fixture_mount umi26_fat_mount
@@ -91,19 +96,25 @@ static int test_read_fs(void *raw)
         uio_offset(u) < 0 || uio_resid(u) < 0) return EINVAL;
 #ifdef UMI26_ROOT_PROBE
     unsigned id = root_id(a->a_vp);
-    if (id < UMI26_FILE) return EINVAL;
+    if (!id || !root_size(id)) return EINVAL;
+#ifndef UMI26_LARGE_TREE
     unsigned slot = id - UMI26_FILE + 1;
     if (tree.opened != slot) {
         tree.loaded = 0;
         tree.opened = slot;
     }
+#endif
 #else
     if (a->a_vp != FIXTURE_FILE) return EINVAL;
 #endif
     if (vfs_fsprivate(a->a_vp->v_mount) != &tree) return ENXIO;
     const uint8_t *src;
     unsigned n;
+#ifdef UMI26_LARGE_TREE
+    int rc = umi26_tree_range(&tree, id, uio_offset(u), uio_resid(u), &src, &n);
+#else
     int rc = fixture_range(&tree, uio_offset(u), uio_resid(u), &src, &n);
+#endif
     if (rc) {
         volume.status = rc;
         return EIO;
@@ -150,6 +161,46 @@ static int test_path(char *path, vnode_t *out, vfs_context_t ctx)
 
 #endif
 
+#ifdef UMI26_LARGE_TREE
+/* Three VNOP_READ calls per file, including an EOF probe. */
+static int tree_read_part(vnode_t vp, unsigned sample, unsigned offset, unsigned want,
+                          unsigned expected, vfs_context_t ctx)
+{
+    UIO_STACKBUF(storage, 1);
+    if (sample >= 3 || offset > UMI26_TREE_BYTES || want > UMI26_TREE_BYTES + PAD - offset ||
+        expected > want) return 0;
+    uio_t u = uio_createwithbuffer(1, offset, UIO_SYSSPACE, UIO_READ, storage, sizeof(storage));
+    uint8_t *dst = volume.samples[sample] + PAD + offset;
+    if (!u || uio_addiov(u, (user_addr_t)(uintptr_t)dst, want) || VNOP_READ(vp, u, 0, ctx) ||
+        uio_resid(u) != want - expected || uio_offset(u) != offset + expected) return 0;
+    volume.length += expected;
+    return 1;
+}
+
+__attribute__((noinline)) int
+umi26_volume_tree_paths(vfs_context_t ctx)
+{
+    char absent[] = "/D20", wrong[] = "/D00/DATA/F1999.TXT";
+    char paths[3][24] = {"/D00/DATA/F0000.TXT", "/D07/DATA/F0759.TXT", "/D19/DATA/F1999.TXT"};
+    vnode_t node;
+    if (test_path(absent, &node, ctx) != ENOENT || node ||
+        test_path(wrong, &node, ctx) != ENOENT || node) return 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (test_path(paths[i], &node, ctx)) return 0;
+        int ok = root_size(root_id(node)) == UMI26_TREE_BYTES &&
+            tree_read_part(node, i, 0, 4090, 4090, ctx) &&
+            tree_read_part(node, i, 4090, 426, 410, ctx) &&
+            tree_read_part(node, i, 4500, 1, 0, ctx);
+        if (vnode_put(node) || !ok) return 0;
+    }
+    return 1;
+}
+
+static int test_paths(vfs_context_t ctx)
+{
+    return umi26_volume_tree_paths(ctx);
+}
+#else
 static int test_range(vnode_t node, unsigned offset, unsigned want, unsigned expected,
                       vfs_context_t ctx)
 {
@@ -220,6 +271,8 @@ static int test_paths(vfs_context_t ctx)
 #endif
     return ok;
 }
+
+#endif /* UMI26_LARGE_TREE */
 
 #ifndef UMI26_ROOT_PROBE
 static int volume_dispatch(void)

@@ -8,7 +8,11 @@ static struct {
     void *handle;
     dev_t device;
     unsigned mode, status, length, sum, ran, checked;
+#ifdef UMI26_LARGE_TREE
+    uint8_t samples[3][PAD + UMI26_TREE_BYTES + PAD];
+#else
     uint8_t file[PAD + UMI26_FAT_LENGTH + PAD];
+#endif
 #if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
 #define UMI26_ROOT_SIBLING 1
     uint8_t sibling[PAD + UMI26_AP_BLOCK + PAD];
@@ -68,11 +72,16 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
     dev_t dev;
     if (!dst || !run.opened || run.finished || i >= run.target || lba >= UMI26_STORED_BLOCKS ||
 #ifdef UMI26_APFS_FIXTURE
+#ifdef UMI26_LARGE_TREE
+        (i < 175 && lba != (i < 13 ? i : i + 48)) ||
+        (i >= 175 && lba != (i < 177 ? 266 + i - 175 : i < 179 ? 1784 + i - 177 : 4264 + i - 179)) ||
+#else
         (i < 19 && lba != (i < 13 ? i : i + 48)) ||
 #ifdef UMI26_ROOT_SIBLING
         (i >= 19 && lba != (i == 21 ? 91 : 92 + (i - 19) % 3)) ||
 #else
         (i >= 19 && lba < 91) ||
+#endif
 #endif
 #else
         (i < 4 ? lba != i : lba < 4) ||
@@ -97,10 +106,21 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
         buf_device(&request) != dev || buf_blkno(&request) != lba) return 1;
     for (unsigned n = 0; n < sizeof(output); ++n) {
         unsigned off = n - PAD;
+#ifdef UMI26_LARGE_TREE
+        /* There is no second raw copy in the guest. Check both guards here.
+         * The walker verifies metadata and the second worker checks payload. */
+        if (off < UMI26_BLOCK_SIZE) continue;
+        uint8_t expected = FILL;
+#else
         uint8_t expected = off < UMI26_BLOCK_SIZE ? media[lba * UMI26_BLOCK_SIZE + off] : FILL;
+#endif
         if (output[n] != expected) return 1;
     }
     memcpy(dst, output + PAD, UMI26_BLOCK_SIZE);
+#ifdef UMI26_LARGE_TREE
+    /* Faults affect decoded metadata, never the block container. */
+    if ((volume.mode == 8 && lba == 1) || (volume.mode == 9 && lba == 222)) dst[123] ^= 1;
+#endif
     request.b_lflags = 0;
     run.bytes += UMI26_BLOCK_SIZE;
     ++run.good;
@@ -122,7 +142,11 @@ umi26_volume_run(unsigned i)
         return;
     }
     volume.ran = 1;
+#ifdef UMI26_LARGE_TREE
+    memset(volume.samples, FILL, sizeof(volume.samples));
+#else
     memset(volume.file, FILL, sizeof(volume.file));
+#endif
 #ifdef UMI26_ROOT_SIBLING
     memset(volume.sibling, FILL, sizeof(volume.sibling));
 #endif
@@ -137,6 +161,26 @@ umi26_volume_check(unsigned i)
 #else
     unsigned wanted = volume.mode == 2 ? 0 : volume.mode;
 #endif
+#ifdef UMI26_LARGE_TREE
+    const char *lines[3] = {"file 0000\n", "file 0759\n", "file 1999\n"};
+    unsigned length = wanted ? 0 : UMI26_TREE_BYTES;
+    if (i || !volume.ran || volume.checked || volume.status != wanted ||
+        volume.length != 3 * length || run.checks != run.target || !volume_lookup(1, NULL)) {
+        fail(23);
+        return;
+    }
+    for (unsigned f = 0; f < 3; ++f) {
+        for (unsigned n = 0; n < sizeof(volume.samples[f]); ++n) {
+            unsigned off = n - PAD;
+            uint8_t expected = off < length ? lines[f][off % 10] : FILL;
+            if (volume.samples[f][n] != expected) {
+                fail(24);
+                return;
+            }
+            if (off < length) volume.sum += expected;
+        }
+    }
+#else
     unsigned length = wanted ? 0 : UMI26_FAT_LENGTH;
     unsigned total = length;
 #ifdef UMI26_ROOT_SIBLING
@@ -165,5 +209,6 @@ umi26_volume_check(unsigned i)
         }
         if (off < length) volume.sum += volume.file[n];
     }
+#endif
     volume.checked = 1;
 }

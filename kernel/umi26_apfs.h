@@ -1,5 +1,5 @@
-/* Read only the small, single-checkpoint APFS v2 test image. The fixture has
- * a contiguous descriptor ring, two one-entry object maps and a packed leaf.
+/* Read only the generated, single-checkpoint APFS v2 test images. The
+ * single-leaf and three-level variants share the same checkpoint reader.
  * No allocator, writes, encryption, snapshots or general APFS mount support.
  * Record layouts follow Apple's Apple File System Reference. */
 #ifndef UMI26_APFS_H
@@ -15,7 +15,16 @@ struct umi26_ap_file {
     unsigned start, size, blocks;
 };
 
+#ifdef UMI26_LARGE_TREE
+#include "umi26_tree_types.h"
+enum { UMI26_AP_SECTORS = 4522 };
+#else
+enum { UMI26_AP_SECTORS = 1024 };
+#endif
 struct umi26_apfs {
+#ifdef UMI26_LARGE_TREE
+    struct umi26_catalog catalog;
+#endif
     umi26_ap_reader sector;
     unsigned count, opened, loaded;
     struct umi26_ap_name dir;
@@ -49,7 +58,8 @@ static int umi26_ap_equal(const uint8_t *a, const uint8_t *b, unsigned n)
 static int umi26_ap_object(umi26_ap_reader read_block, uint64_t at, uint8_t *b,
                            uint64_t oid, unsigned kind, unsigned sub)
 {
-    if (at >= 1024 || !oid) return 14;
+    /* All metadata in the three-level fixture ends at sector 222. */
+    if (at >= (UMI26_AP_SECTORS == 4522 ? 223 : UMI26_AP_SECTORS) || !oid) return 14;
     if (read_block((unsigned)at, b)) return 11;
     if (umi26_ap64(b + 8) != oid || umi26_ap64(b + 16) != 1 ||
         umi26_ap32(b + 24) != kind || umi26_ap32(b + 28) != sub) return 14;
@@ -70,7 +80,7 @@ static int umi26_ap_checkpoint(umi26_ap_reader read_block, struct umi26_apfs *fs
     int rc = umi26_ap_object(read_block, 0, nx, 1, 0x80000001, 0);
     if (rc) return rc;
     if (umi26_ap32(nx + 32) != 0x4253584e || umi26_ap32(nx + 36) != UMI26_AP_BLOCK ||
-        umi26_ap64(nx + 40) != 1024 || umi26_ap64(nx + 64) != 2 ||
+        umi26_ap64(nx + 40) != UMI26_AP_SECTORS || umi26_ap64(nx + 64) != 2 ||
         umi26_ap32(nx + 104) != 8 || umi26_ap32(nx + 108) != 52 ||
         umi26_ap64(nx + 112) != 1 || umi26_ap64(nx + 120) != 9 ||
         umi26_ap32(nx + 180) != 1 || !umi26_ap64(nx + 184)) return 14;
@@ -137,6 +147,9 @@ static int umi26_ap_resolve(umi26_ap_reader read_block, uint8_t *b, uint64_t at,
     return umi26_ap_object(read_block, addr, b, oid, kind, sub);
 }
 
+#ifdef UMI26_LARGE_TREE
+#include "umi26_tree.h"
+#else
 struct umi26_ap_record {
     const uint8_t *key, *value;
     unsigned ks, vs;
@@ -338,4 +351,5 @@ static void umi26_apfs_unmount(struct umi26_apfs *fs)
     fs->sector = 0;
     fs->count = fs->loaded = fs->opened = 0;
 }
+#endif /* UMI26_LARGE_TREE */
 #endif

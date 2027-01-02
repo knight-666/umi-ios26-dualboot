@@ -67,7 +67,7 @@ python3 -m unittest discover -s tests
 
 ### 下一步
 
-[BSD 块设备注册和按设备号读回](umi-block-probe.md)已在虚拟机中单独验证。[FAT12](umi-volume-probe.md) 与 [APFS](umi-apfs-probe.md) 的私有只读挂载、路径分解和读取已在虚拟机内通过。[隔离的 BSD 组件测试](umi-bsd-root.md)已让 XNU 挂载根设备、分配文件节点，再用 `namei` 从指定根目录查找并读取文件。下一步需把多层树的读取能力带进内核，补齐启动所需信任服务，再验证正常 BSD 启动时的根设备选择、根卷认证和全局根目录交接。真实 UFS 和分区操作不在这轮范围内。
+[BSD 块设备注册和按设备号读回](umi-block-probe.md)已在虚拟机中单独验证。[FAT12](umi-volume-probe.md) 与 [APFS](umi-apfs-probe.md) 的私有只读挂载、路径分解和读取已在虚拟机内通过。[隔离的 BSD 组件测试](umi-bsd-root.md)已让 XNU 挂载根设备、分配文件节点，再用 `namei` 从指定根目录查找并读取文件。[三级 APFS 读取](umi-apfs-tree.md)已在内核里验证。下一步需补齐[启动所需信任服务](umi-trust-readiness.md)，再验证[正常 BSD 启动](umi-bsd-boot.md)时的根设备选择、根卷认证和全局根目录交接。真实 UFS 和分区操作不在这轮范围内。
 
 两个容易出错的地方来自 Apple 公开 XNU 源码。
 

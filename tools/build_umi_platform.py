@@ -138,10 +138,26 @@ APFS_ALTERNATE_SHA256 = "7d8c473658a55661e69e28002541a9c90c5ca2fbf5ceed1cc58f184
 APFS_FIXTURE_SHA256 = "0070954808ebe5cee36197ee4511c3e73edb7a1467c2c78e6eeab6f38c375151"
 
 
-def stage_apfs_fixture(path, inc):
-    """Only the reproducible 4 MiB test disk. Never embed arbitrary files."""
+def stage_apfs_fixture(path, inc, root_probe=False):
+    """Only exact, reproducible test disks. Never embed arbitrary files."""
     if not path.is_file():
         raise ValueError("expected a regular synthetic APFS image")
+    if root_probe:
+        layout = inc / "umi26_apfs_layout.h"
+        if path.stat().st_size == 4522 * 4096:
+            if __package__:
+                from .pack_apfs_tree import pack_tree
+            else:
+                from pack_apfs_tree import pack_tree
+            with path.open("rb") as src:
+                packed = pack_tree(src.read(4522 * 4096 + 1))
+            layout.write_text(f"#define UMI26_LARGE_TREE 1\n#define UMI26_PACKED_BYTES {len(packed)}u\n",
+                              encoding="ascii")
+            with (inc / "umi26_apfs_fixture.h").open("x", encoding="ascii") as f:
+                for offset in range(0, len(packed), 32):
+                    f.write(",".join(map(str, packed[offset:offset + 32])) + ",\n")
+            return
+        layout.touch(exist_ok=False)
     with path.open("rb") as src:
         data = src.read(4194305)
     digest = hashlib.sha256(data).hexdigest()
@@ -177,7 +193,7 @@ def build(tree, source, out, virt=False, paired=False, m12=False, m13=False, m14
         inc = tmp / "include"
         inc.mkdir()
         if apfs_fixture is not None:
-            stage_apfs_fixture(apfs_fixture, inc)
+            stage_apfs_fixture(apfs_fixture, inc, root_probe)
         header = "drivers/board/board.h"
         data = (source / header).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(data).hexdigest() != PIN[header]:

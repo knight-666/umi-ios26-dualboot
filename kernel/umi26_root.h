@@ -16,25 +16,35 @@ extern int desiredvnodes;
 
 static vfstable_t root_table;
 static mount_t disk_mount;
+#ifdef UMI26_LARGE_TREE
+#define ROOT_INDEX UMI26_TREE_ROOT
+#define ROOT_LIMIT UMI26_TREE_LIMIT
+static vnode_t root_nodes[UMI26_TREE_LIMIT];
+#else
+#define ROOT_INDEX UMI26_ROOT
+#define ROOT_LIMIT (UMI26_FILE + tree.count)
 static vnode_t root_nodes[UMI26_FILE + 2];
+#endif
 static int (**root_ops)(void *);
 static unsigned root_started, root_attempts, root_accepted;
 static char root_path[] = "/";
-static unsigned root_ids[] = {0, UMI26_ROOT, UMI26_DIR, UMI26_FILE, UMI26_FILE + 1};
-
-/* The test APFS reader exposes two stable slots. File identity belongs
- * to the vnode, even when the shared read cache contains another file. */
+/* Each vnode retains its own stable slot, even when the shared read
+ * cache contains a different file. */
 static unsigned root_id(vnode_t vp)
 {
     if (!vp || vnode_mount(vp) != disk_mount) return 0;
-    for (unsigned id = UMI26_ROOT; id < UMI26_FILE + tree.count; ++id)
-        if (vp == root_nodes[id] && vnode_fsnode(vp) == &root_ids[id]) return id;
+    for (unsigned id = ROOT_INDEX; id < ROOT_LIMIT; ++id)
+        if (vp == root_nodes[id] && vnode_fsnode(vp) == &root_nodes[id]) return id;
     return 0;
 }
 
 static unsigned root_size(unsigned id)
 {
+#ifdef UMI26_LARGE_TREE
+    return tree.catalog.items[id].state == 6 ? UMI26_TREE_BYTES : 0;
+#else
     return id >= UMI26_FILE ? tree.files[id - UMI26_FILE].size : 0;
+#endif
 }
 
 __attribute__((noinline)) int
@@ -93,7 +103,10 @@ static int root_start_fs(mount_t mp, int flags, vfs_context_t ctx)
 static int root_node(unsigned id, vnode_t *out)
 {
     *out = NULL;
-    if (id < UMI26_ROOT || id >= UMI26_FILE + tree.count || !disk_mount) return EINVAL;
+    if (id < ROOT_INDEX || id >= ROOT_LIMIT || !disk_mount) return EINVAL;
+#ifdef UMI26_LARGE_TREE
+    if (tree.catalog.items[id].state != 2 && tree.catalog.items[id].state != 6) return EINVAL;
+#endif
     vnode_t node = root_nodes[id];
     int rc;
     if (node) {
@@ -101,9 +114,9 @@ static int root_node(unsigned id, vnode_t *out)
         if (rc) return rc;
     } else {
         struct vnode_fsparam params = {
-            .vnfs_mp = disk_mount, .vnfs_vtype = id >= UMI26_FILE ? VREG : VDIR,
-            .vnfs_str = "umi26fs", .vnfs_fsnode = &root_ids[id], .vnfs_vops = root_ops,
-            .vnfs_markroot = id == UMI26_ROOT,
+            .vnfs_mp = disk_mount, .vnfs_vtype = root_size(id) ? VREG : VDIR,
+            .vnfs_str = "umi26fs", .vnfs_fsnode = &root_nodes[id], .vnfs_vops = root_ops,
+            .vnfs_markroot = id == ROOT_INDEX,
             .vnfs_filesize = root_size(id),
             .vnfs_flags = VNFS_NOCACHE | VNFS_CANTCACHE
         };
@@ -115,8 +128,8 @@ static int root_node(unsigned id, vnode_t *out)
         }
         root_nodes[id] = node;
     }
-    if (root_id(node) != id || !!vnode_isvroot(node) != (id == UMI26_ROOT) ||
-        (id >= UMI26_FILE ? !vnode_isreg(node) : !vnode_isdir(node))) {
+    if (root_id(node) != id || !!vnode_isvroot(node) != (id == ROOT_INDEX) ||
+        (root_size(id) ? !vnode_isreg(node) : !vnode_isdir(node))) {
         vnode_put(node);
         return EIO;
     }
@@ -128,7 +141,7 @@ static int root_get_fs(mount_t mp, vnode_t *out, vfs_context_t ctx)
 {
     if (mp != disk_mount || ctx != vfs_context_kernel() || vfs_fsprivate(mp) != &tree)
         return EINVAL;
-    return root_node(UMI26_ROOT, out);
+    return root_node(ROOT_INDEX, out);
 }
 
 static int root_lookup_fs(void *raw)
@@ -138,17 +151,17 @@ static int root_lookup_fs(void *raw)
     *a->a_vpp = NULL;
     if (a->a_desc != &vnop_lookup_desc || a->a_context != vfs_context_kernel() ||
         !cn || cn->cn_nameiop != LOOKUP || cn->cn_namelen <= 0) return EINVAL;
-    unsigned parent = a->a_dvp == root_nodes[UMI26_ROOT] ? UMI26_ROOT : UMI26_DIR;
-    if (!a->a_dvp || a->a_dvp != root_nodes[parent] ||
-        vnode_mount(a->a_dvp) != disk_mount || vnode_fsnode(a->a_dvp) != &root_ids[parent])
-        return ENOTDIR;
+    unsigned parent = root_id(a->a_dvp);
+    if (!parent || root_size(parent)) return ENOTDIR;
     unsigned id;
     int rc = fixture_lookup(&tree, parent, cn->cn_nameptr, cn->cn_namelen, &id);
     if (rc) return rc == 16 ? ENOENT : EIO;
+#ifndef UMI26_LARGE_TREE
     if (id == UMI26_FILE) {
         if (!tree.opened || tree.opened > tree.count) return EIO;
         id += tree.opened - 1;
     }
+#endif
     return root_node(id, a->a_vpp);
 }
 
@@ -162,7 +175,7 @@ static int root_getattr_fs(void *raw)
     if (!id) return ENOENT;
     /* The fixture exposes only owner search/read permissions. */
     VATTR_RETURN(va, va_type, vnode_vtype(vp));
-    VATTR_RETURN(va, va_mode, id >= UMI26_FILE ? 0400 : 0500);
+    VATTR_RETURN(va, va_mode, root_size(id) ? 0400 : 0500);
     VATTR_RETURN(va, va_uid, 0);
     VATTR_RETURN(va, va_gid, 0);
     VATTR_RETURN(va, va_flags, 0);
@@ -267,7 +280,13 @@ static int root_finish(void)
     if (volume.mode != 2)
         return !root_accepted && !root_table && !disk_mount && TAILQ_EMPTY(&mountlist);
     if (!root_accepted || !root_in_list()) return 0;
-    for (unsigned id = UMI26_ROOT; id < UMI26_FILE + tree.count; ++id)
+#ifdef UMI26_LARGE_TREE
+    unsigned cached = 0;
+    for (unsigned id = ROOT_INDEX; id < ROOT_LIMIT; ++id) cached += !!root_nodes[id];
+    return cached == 10 && root_nodes[ROOT_INDEX] && tree.catalog.files == UMI26_TREE_FILES;
+#else
+    for (unsigned id = ROOT_INDEX; id < ROOT_LIMIT; ++id)
         if (!root_nodes[id]) return 0;
     return 1;
+#endif
 }

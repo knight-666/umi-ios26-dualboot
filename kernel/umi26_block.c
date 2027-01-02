@@ -200,12 +200,16 @@ unsigned umi26_block_init(unsigned mode)
 #ifdef UMI26_VOLUME_PROBE
     volume.mode = mode;
 #ifdef UMI26_APFS_FIXTURE
+#ifdef UMI26_LARGE_TREE
+    run.target = mode == 8 ? 2 : mode == 9 ? 175 : 181;
+#else
     run.target = mode == 8 ? 2 : mode == 9 ? 19 : 21;
 #if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
     if (mode == 2) run.target += 3; /* sibling, then reload both original blocks */
 #endif
     /* Corrupt a byte in the checkpoint map or filesystem tree before open. */
     if (mode == 8 || mode == 9) media[(mode == 8 ? 1 : 66) * UMI26_BLOCK_SIZE + 123] ^= 1;
+#endif
 #else
     run.target = mode == 8 ? 3 : mode == 9 ? 5 : 7;
     umi26_fat_seed(media, mode);

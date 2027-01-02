@@ -8,15 +8,28 @@
 #if !defined(UMI26_VOLUME_PROBE) || !defined(UMI26_QEMU_PAIRED)
 #error "APFS test disk is virtual only"
 #endif
+#ifdef UMI26_ROOT_PROBE
+#include <umi26_apfs_layout.h>
+#endif
+#ifdef UMI26_LARGE_TREE
+#include "umi26_tree_blocks.h"
+#define UMI26_BLOCKS 4522u
+#define UMI26_STORED_BLOCKS UMI26_BLOCKS
+#else
 #define UMI26_BLOCKS 1024u
 /* Both pinned images have only zeros after block 93. */
 #define UMI26_STORED_BLOCKS 94u
+#endif
 #else
 #define UMI26_BLOCKS 16u
 #define UMI26_STORED_BLOCKS UMI26_BLOCKS
 #endif
 #define UMI26_DISK_BYTES (UMI26_BLOCKS * UMI26_BLOCK_SIZE)
+#ifdef UMI26_LARGE_TREE
+#define UMI26_STORED_BYTES UMI26_PACKED_BYTES
+#else
 #define UMI26_STORED_BYTES (UMI26_STORED_BLOCKS * UMI26_BLOCK_SIZE)
+#endif
 enum umi26_disk_op { UMI26_DISK_READ = 1 };
 
 static int
@@ -30,7 +43,9 @@ umi26_ramdisk_transfer(const uint8_t *disk, uint64_t disk_size, unsigned operati
     uint64_t length = count * UMI26_BLOCK_SIZE;
     if (capacity < length || src > UINTPTR_MAX - disk_size || out > UINTPTR_MAX - length ||
         (out < src + disk_size && src < out + length)) return 0;
-#ifdef UMI26_APFS_FIXTURE
+#ifdef UMI26_LARGE_TREE
+    return count == 1 && umi26_tree_block(disk, UMI26_STORED_BYTES, (unsigned)first, dst);
+#elif defined(UMI26_APFS_FIXTURE)
     uint64_t start = first * UMI26_BLOCK_SIZE;
     for (uint64_t i = 0; i < length; ++i)
         dst[i] = start + i < disk_size ? disk[start + i] : 0;

@@ -64,7 +64,7 @@ static void observe_block(size_t id)
 
 #if TRACE_ROOT
 /* Keep ordering evidence in the host. Never print or read guest memory. */
-static struct { unsigned worker; size_t id; } root_log[256];
+static struct { unsigned worker; size_t id; } root_log[1152];
 static size_t root_used;
 #elif TRACE_VOLUME
 static void observe_volume(size_t id)
