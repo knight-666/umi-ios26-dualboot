@@ -122,11 +122,18 @@ def build(tree, report, tmp, ld, nm):
     compile_component(tmp, tmp / "umi_heap.c", tree, tmp, "kern_trustcache", virt=True)
     probe = tmp / "umi_heap.o"
     require(names(nm, probe, "-guj") == NEW, "unexpected scratch test dependencies")
+    link_virt(build_dir, report, tmp, ld, nm, [probe])
+
+
+def link_virt(build_dir, report, tmp, ld, nm, probes):
+    """Link disposable diagnostic objects alongside a trusted virt-irq build."""
+    require(probes and all(p.parent == tmp and p.suffix == ".o" and p.is_file()
+                           and not p.is_symlink() for p in probes), "unexpected test objects")
     manifest, core = tmp / "objects.list", tmp / "umi-core.o"
     inputs = (report / "objects.list").read_text().splitlines()
     require(inputs and all(Path(p).is_absolute() and Path(p).is_file() for p in inputs),
             "invalid virt report")
-    manifest.write_text("\n".join([*inputs, str(probe), ""]))
+    manifest.write_text("\n".join([*inputs, *map(str, probes), ""]))
     linker = [ld, "-arch", "arm64"]
     subprocess.run(linker + ["-r", "-filelist", manifest, "-o", core], cwd=build_dir, check=True)
     standalone(linker, nm, build_dir, tmp, linker_options(build_dir), manifest, core)
