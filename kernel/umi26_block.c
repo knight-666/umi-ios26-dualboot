@@ -204,6 +204,9 @@ unsigned umi26_block_init(unsigned mode)
     run.target = mode == 8 ? 2 : mode == 9 ? 175 : 175 + 2 * UMI26_TREE_FILES;
 #else
     run.target = mode == 8 ? 2 : mode == 9 ? 19 : 21;
+#ifdef UMI26_INIT_PROBE
+    if (mode == 2) run.target = 32;
+#endif
 #if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
     if (mode == 2) run.target += 3; /* sibling, then reload both original blocks */
 #endif

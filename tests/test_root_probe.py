@@ -7,9 +7,10 @@ from tools import build_umi_platform as platform
 from tools import probe_efi_m12 as probe
 
 
-def trace(mode, reorder=None, extra=None, sibling=False):
-    names = probe.trace_points(True, volume_probe=True, root_probe=True, sibling=sibling)
-    events = list(probe.root_events(mode, sibling))
+def trace(mode, reorder=None, extra=None, sibling=False, init_probe=False):
+    names = probe.trace_points(True, volume_probe=True, root_probe=True, sibling=sibling,
+                               init_probe=init_probe)
+    events = list(probe.root_events(mode, sibling, init_probe=init_probe))
     if reorder:
         i, j = [next(k for k, (_, sym) in enumerate(events) if sym == name) for name in reorder]
         events[i], events[j] = events[j], events[i]
@@ -22,9 +23,9 @@ def trace(mode, reorder=None, extra=None, sibling=False):
     return ("\n".join(records) + "\n").encode()
 
 
-def check(data, mode=2, sibling=False):
+def check(data, mode=2, sibling=False, init_probe=False):
     return probe.check_trace(data, 1203, True, mode=mode, volume_probe=True,
-                             apfs=True, root_probe=True, sibling=sibling)
+                             apfs=True, root_probe=True, sibling=sibling, init_probe=init_probe)
 
 
 def receipt(mode):
@@ -100,6 +101,30 @@ class RootProbeTests(unittest.TestCase):
             probe.volume_record(data, 2, True, True)
         with self.assertRaises(ValueError):
             probe.volume_record(receipt(2), 2, True, True, True)
+
+    def test_initial_program_trace(self):
+        for mode, n in ((2, 32), (8, 2), (9, 19)):
+            good = mode == 2
+            log = trace(mode, init_probe=True)
+            counts = check(log, mode, init_probe=True)
+            self.assertEqual(counts["_umi26_block_strategy"], n)
+            for symbol, count in (("_vn_rdwr", 4), ("_mac_vnode_check_read", 4),
+                                  ("_grade_binary", 1), ("_umi26_volume_init_pages", 3),
+                                  ("_SHA256_Init", 31), ("_SHA256_Update", 31), ("_SHA256_Final", 31)):
+                self.assertEqual(counts[symbol], count if good else 0)
+            values = (0x21544F4F52494D55, 0 if good else 14, 255, n, n, n * 4096,
+                      50096 if good else 0, 105869 if good else 0)
+            data = ("VOLUME" + "".join(f" {v:016X}" for v in values) + "\r\n").encode()
+            self.assertEqual(probe.volume_record(data, mode, True, True, init_probe=True), values[1:])
+        with self.assertRaises(ValueError):
+            check(trace(2, reorder=("_grade_binary", "_vn_rdwr"), init_probe=True), init_probe=True)
+        with self.assertRaises(ValueError):
+            check(trace(2, extra="_SHA256_Final", init_probe=True), init_probe=True)
+        with self.assertRaises(ValueError):
+            probe.volume_record(receipt(2), 2, True, True, init_probe=True)
+        for flags in ({}, {"root_probe": True, "sibling": True}, {"root_probe": True, "tree": True}):
+            with self.assertRaises(ValueError):
+                probe.trace_points(True, volume_probe=True, init_probe=True, **flags)
 
     def test_order_and_worker_are_mandatory(self):
         for pair in (("_kauth_init", "_proc_ro_alloc"), ("_bdevvp", "_VNOP_OPEN"),

@@ -174,9 +174,13 @@ static int root_getattr_fs(void *raw)
     if (!va || !vp || vnode_mount(vp) != disk_mount) return EINVAL;
     unsigned id = root_id(vp);
     if (!id) return ENOENT;
-    /* The fixture exposes only owner search/read permissions. */
+    /* Directories are owner-only. The program preserves its verified mode. */
     VATTR_RETURN(va, va_type, vnode_vtype(vp));
+#ifdef UMI26_INIT_PROBE
+    VATTR_RETURN(va, va_mode, root_size(id) ? 0755 : 0500);
+#else
     VATTR_RETURN(va, va_mode, root_size(id) ? 0400 : 0500);
+#endif
     VATTR_RETURN(va, va_uid, 0);
     VATTR_RETURN(va, va_gid, 0);
     VATTR_RETURN(va, va_flags, 0);

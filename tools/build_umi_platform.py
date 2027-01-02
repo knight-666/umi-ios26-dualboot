@@ -134,6 +134,7 @@ def instrument_scheduler(data, *, m17=False, m18=False):
     return text[:begin] + region + text[end:]
 
 
+APFS_INIT_SHA256 = "75cd0e74b9f920b9df9c6d977aa06a02394320d906b2b7c38946326bb1ca49d0"
 APFS_ALTERNATE_SHA256 = "7d8c473658a55661e69e28002541a9c90c5ca2fbf5ceed1cc58f184fb805390f"
 APFS_FIXTURE_SHA256 = "0070954808ebe5cee36197ee4511c3e73edb7a1467c2c78e6eeab6f38c375151"
 
@@ -157,18 +158,23 @@ def stage_apfs_fixture(path, inc, root_probe=False):
                 for offset in range(0, len(packed), 32):
                     f.write(",".join(map(str, packed[offset:offset + 32])) + ",\n")
             return
-        layout.touch(exist_ok=False)
     with path.open("rb") as src:
         data = src.read(4194305)
     digest = hashlib.sha256(data).hexdigest()
-    if len(data) != 4194304 or digest not in (APFS_FIXTURE_SHA256, APFS_ALTERNATE_SHA256):
+    init = root_probe and digest == APFS_INIT_SHA256
+    if len(data) != 4194304 or (not init and digest not in (APFS_FIXTURE_SHA256, APFS_ALTERNATE_SHA256)):
         raise ValueError("expected the exact APFS test fixture, including its generated UUID")
-    if any(data[94 * 4096:]):
+    if root_probe:
+        with layout.open("x", encoding="ascii") as f:
+            if init:
+                f.write("#define UMI26_INIT_PROBE 1\n#define UMI26_INIT_LENGTH 50096u\n")
+    stored = 104 if init else 94
+    if any(data[stored * 4096:]):
         raise ValueError("unexpected nonzero data after the last fixture extent")
     with (inc / "umi26_apfs_fixture.h").open("x", encoding="ascii") as f:
         if digest == APFS_ALTERNATE_SHA256:
             f.write("#define UMI26_SECOND_TREE 1\n")
-        for offset, byte in enumerate(data[:94 * 4096]):
+        for offset, byte in enumerate(data[:stored * 4096]):
             if byte:
                 f.write(f"[{offset}]={byte},\n")
 

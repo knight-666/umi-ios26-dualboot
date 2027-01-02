@@ -10,6 +10,8 @@ static struct {
     unsigned mode, status, length, sum, ran, checked;
 #ifdef UMI26_LARGE_TREE
     uint8_t samples[UMI26_TREE_BATCH][PAD + UMI26_TREE_BYTES + PAD];
+#elif defined(UMI26_INIT_PROBE)
+    uint8_t file[PAD + UMI26_INIT_LENGTH + PAD];
 #else
     uint8_t file[PAD + UMI26_FAT_LENGTH + PAD];
 #endif
@@ -79,7 +81,9 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
             (i - 175) / (2 * UMI26_TREE_BATCH)) + (i - 175) % 2) ||
 #else
         (i < 19 && lba != (i < 13 ? i : i + 48)) ||
-#ifdef UMI26_ROOT_SIBLING
+#ifdef UMI26_INIT_PROBE
+        (i >= 19 && lba != 91 + i - 19) ||
+#elif defined(UMI26_ROOT_SIBLING)
         (i >= 19 && lba != (i == 21 ? 91 : 92 + (i - 19) % 3)) ||
 #else
         (i >= 19 && lba < 91) ||
@@ -203,7 +207,11 @@ umi26_volume_check(unsigned i)
         }
     }
 #else
+#ifdef UMI26_INIT_PROBE
+    unsigned length = wanted ? 0 : UMI26_INIT_LENGTH;
+#else
     unsigned length = wanted ? 0 : UMI26_FAT_LENGTH;
+#endif
     unsigned total = length;
 #ifdef UMI26_ROOT_SIBLING
     unsigned other = wanted ? 0 : UMI26_AP_BLOCK;
@@ -224,7 +232,11 @@ umi26_volume_check(unsigned i)
     }
     for (unsigned n = 0; n < sizeof(volume.file); ++n) {
         unsigned off = n - PAD;
+#ifdef UMI26_INIT_PROBE
+        uint8_t expected = off < length ? media[91 * UMI26_BLOCK_SIZE + off] : FILL;
+#else
         uint8_t expected = off < length ? 'A' + off % 26 : FILL;
+#endif
         if (volume.file[n] != expected) {
             fail(24);
             return;

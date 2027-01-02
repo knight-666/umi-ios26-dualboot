@@ -91,7 +91,14 @@ static int test_read_fs(void *raw)
 {
     struct vnop_read_args *a = raw;
     uio_t u = a->a_uio;
-    if (a->a_desc != &vnop_read_desc || a->a_context != vfs_context_kernel() ||
+#ifdef UMI26_INIT_PROBE
+    /* vn_rdwr constructs a per-thread VFS context from the supplied credential. */
+    if (!a->a_context || a->a_context->vc_thread != current_thread() ||
+        vfs_context_ucred(a->a_context) != vfs_context_ucred(vfs_context_kernel())) return EINVAL;
+#else
+    if (a->a_context != vfs_context_kernel()) return EINVAL;
+#endif
+    if (a->a_desc != &vnop_read_desc ||
         !u || uio_isuserspace(u) || uio_rw(u) != UIO_READ ||
         uio_offset(u) < 0 || uio_resid(u) < 0) return EINVAL;
 #ifdef UMI26_ROOT_PROBE
@@ -161,7 +168,9 @@ static int test_path(char *path, vnode_t *out, vfs_context_t ctx)
 
 #endif
 
-#ifdef UMI26_LARGE_TREE
+#ifdef UMI26_INIT_PROBE
+#include "umi26_init_read.h"
+#elif defined(UMI26_LARGE_TREE)
 /* Three VNOP_READ calls per file, including an EOF probe. */
 static int tree_read_part(vnode_t vp, unsigned sample, unsigned offset, unsigned want,
                           unsigned expected, vfs_context_t ctx)

@@ -17,8 +17,12 @@
 #define UMI26_STORED_BLOCKS UMI26_BLOCKS
 #else
 #define UMI26_BLOCKS 1024u
-/* Both pinned images have only zeros after block 93. */
+/* Omit the pinned fixtures' all-zero tails. */
+#ifdef UMI26_INIT_PROBE
+#define UMI26_STORED_BLOCKS 104u
+#else
 #define UMI26_STORED_BLOCKS 94u
+#endif
 #endif
 #else
 #define UMI26_BLOCKS 16u

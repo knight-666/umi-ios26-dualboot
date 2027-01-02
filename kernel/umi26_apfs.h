@@ -31,7 +31,11 @@ struct umi26_apfs {
     struct umi26_ap_file files[2];
     uint8_t leaf[UMI26_AP_BLOCK];
     /* Scratch for the container and checkpoint map until the first read. */
+#ifdef UMI26_INIT_PROBE
+    uint8_t bytes[13 * UMI26_AP_BLOCK];
+#else
     uint8_t bytes[2 * UMI26_AP_BLOCK];
+#endif
 };
 
 static unsigned umi26_ap16(const uint8_t *p)
@@ -211,6 +215,9 @@ static int umi26_ap_file(struct umi26_apfs *fs, unsigned slot, uint64_t dir,
         !umi26_ap_equal(v + 104, entry->key + 12, n)) return 14;
     const uint8_t *stream = v + 104 + padded;
     uint64_t size = umi26_ap64(stream), allocated = umi26_ap64(stream + 8);
+#ifdef UMI26_INIT_PROBE
+    if (size != UMI26_INIT_LENGTH || (umi26_ap16(v + 80) & 07777) != 0755) return 14;
+#endif
     if (!size || size > sizeof(fs->bytes) || allocated != ((size + 4095) & ~4095ULL) ||
         umi26_ap64(stream + 16)) return 14;
     const struct umi26_ap_record *ref = inode + 1, *extent = inode + 2;
