@@ -123,7 +123,7 @@ umi26_m18_after_spllo(void)
     unsigned status = 0;
     for (unsigned i = 0; i < M18_ROUNDS; ++i) {
 #ifdef UMI26_VOLUME_PROBE
-        /* The first worker reads the test volume on the first dispatch.
+        /* The first worker mounts the volume on the first dispatch.
          * Use the normal M18 spacing for that pair, then the QEMU short rate. */
         m18_step = i ? M18_HZ / 40 : M18_HZ / 4;
 #endif

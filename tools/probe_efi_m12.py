@@ -1,5 +1,6 @@
 """Run a local paired XNU from the real EFI allocation and polling path."""
 import argparse
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -47,17 +48,32 @@ def root_events(mode, sibling=False, tree=False):
             first.extend(["_namei", "_mac_vnode_check_lookup_preflight"])
             for node in components:
                 first.extend(["_VNOP_LOOKUP"] + node)
+            if tree:
+                # namei drops its temporary directory use reference, even
+                # on ENOENT. File retirement below releases a distinct one.
+                first.append("_vnode_rele")
             first.append("_nameidone")
 
         if tree:
             first.append("_umi26_volume_tree_paths")
             lookup(True, [])  # missing top-level directory
             lookup(False, create, create, [])  # valid basename under the wrong parent
-            for i in range(3):
-                directory = create if i else acquire
-                lookup(False, directory, directory, create)
-                first.extend(["_VNOP_READ"] + sector * 2 + [
-                    "_uiomove", "_VNOP_READ", "_uiomove", "_VNOP_READ"])
+            events = [(0, name) for name in init]
+            for batch in range(500):
+                if batch:
+                    first = ["_umi26_volume_run", "_umi26_volume_tree_paths"]
+                for group in range(4):
+                    # The wrong-parent probe has already visited /D00/DATA.
+                    new_dir = not batch % 100 and (batch or group)
+                    directory = create if new_dir else acquire
+                    lookup(False, directory, directory, create)
+                    first.extend(["_VNOP_READ"] + sector * 2 + [
+                        "_uiomove", "_VNOP_READ", "_uiomove", "_VNOP_READ",
+                        "_vnode_recycle", "_vnode_rele", "_umi26_volume_reclaim"])
+                events.extend((2 * batch + 1, name) for name in first)
+                checks = second + by_mount if batch == 499 else second[:2]
+                events.extend((2 * batch + 2, name) for name in checks)
+            return tuple(events)
         else:
             lookup(True, [])
             lookup(False, create, [])
@@ -167,7 +183,8 @@ def check_trace(output, irq, m18=False, disk_probe=False, block_probe=False, mod
         seen = tuple(x for x in output.splitlines() if x.startswith(b"ROOT-ORDER"))
         if seen != tuple(f"ROOT-ORDER {i} {name}".encode() for i, name in events):
             raise ValueError("root mount or path lookup order differs from expected execution")
-        expected += tuple(sum(name == k for _, name in events) for k in targets[11:])
+        totals = Counter(name for _, name in events)
+        expected += tuple(totals[k] for k in targets[11:])
     elif volume_probe:
         n = volume_requests(mode, apfs)
         if counts["_dev_findname"] < n + 4:
@@ -196,7 +213,7 @@ def volume_requests(mode, apfs=False, tree=False):
     if tree:
         if not apfs:
             raise ValueError("tree probe requires APFS")
-        return {2: 181, 8: 2, 9: 175}[mode]
+        return {2: 4175, 8: 2, 9: 175}[mode]
     if apfs:
         return {2: 21, 8: 2, 9: 19}[mode]
     return {2: 7, 8: 3, 9: 5}[mode]
@@ -218,9 +235,9 @@ def volume_record(output, mode, apfs=False, root_probe=False, sibling=False, tre
     expected = (magic, status, 255, count, count, count * 4096,
                 length + extra, sum(65 + i % 26 for i in range(length)) + extra * ord("X"))
     if tree:
-        lines = (b"file 0000\n", b"file 0759\n", b"file 1999\n")
-        payload = b"".join(line * 450 for line in lines) if mode == 2 else b""
-        expected = (magic, status, 255, count, count, count * 4096, len(payload), sum(payload))
+        files = 2000 if mode == 2 else 0
+        total = sum(sum(f"file {i:04d}\n".encode("ascii")) for i in range(files)) * 450
+        expected = (magic, status, 255, count, count, count * 4096, files * 4500, total)
     if values != expected:
         raise ValueError(f"volume result disagrees with test case {mode}: {values}")
     return values[1:]

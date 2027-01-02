@@ -39,15 +39,17 @@ class TreeTrace(unittest.TestCase):
             probe.volume_record(b"", 2, True, True, sibling=True, tree=True)
 
     def test_path_and_sector_counts(self):
-        for mode, requests, length, total in ((2, 181, 13500, 899550), (8, 2, 0, 0), (9, 175, 0, 0)):
+        for mode, requests, length, total in ((2, 4175, 9000000, 597600000), (8, 2, 0, 0), (9, 175, 0, 0)):
             with self.subTest(mode=mode):
                 log = trace(mode)
                 c = verify(log, mode)
-                self.assertLess(log.count(b"ROOT-ORDER"), 1152)
+                self.assertLess(log.count(b"ROOT-ORDER"), 70000)
                 self.assertEqual(c["_umi26_volume_read_sector"], requests)
                 self.assertEqual(c["_buf_biodone"], requests)
-                for name, good in (("_namei", 5), ("_VNOP_LOOKUP", 13), ("_vnode_create", 10),
-                                   ("_VNOP_READ", 9), ("_uiomove", 6), ("_VFS_START", 1)):
+                for name, good in (("_namei", 2002), ("_VNOP_LOOKUP", 6004), ("_vnode_create", 2041),
+                                   ("_VNOP_READ", 6000), ("_uiomove", 4000), ("_VFS_START", 1),
+                                   ("_vnode_recycle", 2000), ("_vnode_rele", 4002),
+                                   ("_umi26_volume_reclaim", 2000)):
                     self.assertEqual(c[name], good if mode == 2 else 0)
                 row = (0x21544F4F52494D55, 0 if mode == 2 else 14, 255, requests, requests,
                        requests * 4096, length, total)
@@ -60,6 +62,31 @@ class TreeTrace(unittest.TestCase):
             verify(trace(2).replace(b"ROOT-ORDER 1 _VNOP_READ\n", b"", 1), 2)
         with self.assertRaises(ValueError):
             verify(trace(8), 9)
+
+    def test_all_batches_advance_and_are_checked(self):
+        events = probe.root_events(2, tree=True)
+        workers = Counter(w for w, name in events if name == "_umi26_volume_tree_paths")
+        self.assertEqual(workers, Counter(range(1, 1000, 2)))
+        checks = Counter(w for w, name in events if name == "_umi26_volume_check")
+        self.assertEqual(checks, Counter(range(2, 1001, 2)))
+        data = trace(2)
+        for batch in (2, 500, 1000):
+            before = f"ROOT-ORDER {batch} _umi26_volume_check".encode()
+            after = f"ROOT-ORDER {batch - 1} _umi26_volume_check".encode()
+            with self.subTest(worker=batch), self.assertRaises(ValueError):
+                verify(data.replace(before, after, 1), 2)
+
+    def test_reject_incomplete_read_and_reclamation(self):
+        old = (0x21544F4F52494D55, 0, 255, 181, 181, 181 * 4096, 13500, 899550)
+        receipt = ("VOLUME" + "".join(f" {n:016X}" for n in old) + "\r\n").encode()
+        with self.assertRaises(ValueError):
+            probe.volume_record(receipt, 2, True, True, tree=True)
+        output = trace(2)
+        for name in (b"_vnode_rele", b"_umi26_volume_reclaim"):
+            entry = b"ROOT-ORDER 999 " + name + b"\n"
+            self.assertEqual(output.count(entry), 8 if name == b"_vnode_rele" else 4)
+            with self.assertRaises(ValueError):
+                verify(output.replace(entry, b"", 1), 2)
 
     def test_bad_image_rejected_before_staging(self):
         with tempfile.TemporaryDirectory() as tmp:

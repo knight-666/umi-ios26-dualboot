@@ -201,7 +201,7 @@ unsigned umi26_block_init(unsigned mode)
     volume.mode = mode;
 #ifdef UMI26_APFS_FIXTURE
 #ifdef UMI26_LARGE_TREE
-    run.target = mode == 8 ? 2 : mode == 9 ? 175 : 181;
+    run.target = mode == 8 ? 2 : mode == 9 ? 175 : 175 + 2 * UMI26_TREE_FILES;
 #else
     run.target = mode == 8 ? 2 : mode == 9 ? 19 : 21;
 #if defined(UMI26_ROOT_PROBE) && defined(UMI26_SECOND_TREE)
@@ -254,7 +254,11 @@ unsigned umi26_block_init(unsigned mode)
     if (entry->d_close(run.dev, FREAD, S_IFBLK, NULL) || run.opened) goto abort;
 #endif
 #ifdef UMI26_VOLUME_PROBE
-    return 1; /* one worker pair issues and verifies the whole transaction */
+#ifdef UMI26_LARGE_TREE
+    return mode == 2 ? UMI26_TREE_ROUNDS : 1;
+#else
+    return 1;
+#endif
 #else
     return run.target;
 #endif

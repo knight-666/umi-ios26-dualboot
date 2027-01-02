@@ -98,7 +98,8 @@ static int root_start_fs(mount_t mp, int flags, vfs_context_t ctx)
     return 0;
 }
 
-/* Keep one use reference on each live node until the test VM is discarded.
+/* Keep a use reference for each cached node. For the large tree each
+ * regular file is retired after use. Directories live until VM shutdown.
  * Each successful root or lookup returns a separate I/O reference. */
 static int root_node(unsigned id, vnode_t *out)
 {
@@ -188,6 +189,29 @@ static struct vfsops root_vfs_ops = {
     .vfs_mount = root_mount_fs, .vfs_start = root_start_fs, .vfs_root = root_get_fs
 };
 
+#ifdef UMI26_LARGE_TREE
+static unsigned root_retired;
+
+static int root_inactive_fs(void *raw)
+{
+    struct vnop_inactive_args *a = raw;
+    /* Read-only volume. There is no dirty file data to flush. */
+    return a->a_desc == &vnop_inactive_desc && root_size(root_id(a->a_vp)) ? 0 : EINVAL;
+}
+
+__attribute__((noinline)) int
+umi26_volume_reclaim(void *raw)
+{
+    struct vnop_reclaim_args *a = raw;
+    unsigned id = root_id(a->a_vp);
+    if (a->a_desc != &vnop_reclaim_desc || !id || !root_size(id)) return EINVAL;
+    vnode_clearfsnode(a->a_vp);
+    root_nodes[id] = NULL;
+    ++root_retired;
+    return 0;
+}
+#endif
+
 static int root_register(void)
 {
     static const struct vnodeopv_entry_desc entries[] = {
@@ -195,6 +219,10 @@ static int root_register(void)
         {&vnop_lookup_desc, root_lookup_fs},
         {&vnop_getattr_desc, root_getattr_fs},
         {&vnop_read_desc, test_read_fs},
+#ifdef UMI26_LARGE_TREE
+        {&vnop_inactive_desc, root_inactive_fs},
+        {&vnop_reclaim_desc, umi26_volume_reclaim},
+#endif
         {NULL, NULL}
     };
     static struct vnodeopv_desc desc = {&root_ops, entries};
@@ -283,7 +311,8 @@ static int root_finish(void)
 #ifdef UMI26_LARGE_TREE
     unsigned cached = 0;
     for (unsigned id = ROOT_INDEX; id < ROOT_LIMIT; ++id) cached += !!root_nodes[id];
-    return cached == 10 && root_nodes[ROOT_INDEX] && tree.catalog.files == UMI26_TREE_FILES;
+    return cached == 41 && root_retired == UMI26_TREE_FILES && root_nodes[ROOT_INDEX] &&
+        tree.catalog.files == UMI26_TREE_FILES && volume.checked == UMI26_TREE_ROUNDS;
 #else
     for (unsigned id = ROOT_INDEX; id < ROOT_LIMIT; ++id)
         if (!root_nodes[id]) return 0;

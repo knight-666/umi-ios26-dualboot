@@ -9,7 +9,7 @@ static struct {
     dev_t device;
     unsigned mode, status, length, sum, ran, checked;
 #ifdef UMI26_LARGE_TREE
-    uint8_t samples[3][PAD + UMI26_TREE_BYTES + PAD];
+    uint8_t samples[UMI26_TREE_BATCH][PAD + UMI26_TREE_BYTES + PAD];
 #else
     uint8_t file[PAD + UMI26_FAT_LENGTH + PAD];
 #endif
@@ -74,7 +74,9 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
 #ifdef UMI26_APFS_FIXTURE
 #ifdef UMI26_LARGE_TREE
         (i < 175 && lba != (i < 13 ? i : i + 48)) ||
-        (i >= 175 && lba != (i < 177 ? 266 + i - 175 : i < 179 ? 1784 + i - 177 : 4264 + i - 179)) ||
+        /* The test visits four different directory groups in each batch. */
+        (i >= 175 && lba != 266 + 2 * (((i - 175) / 2) % UMI26_TREE_BATCH * UMI26_TREE_ROUNDS +
+            (i - 175) / (2 * UMI26_TREE_BATCH)) + (i - 175) % 2) ||
 #else
         (i < 19 && lba != (i < 13 ? i : i + 48)) ||
 #ifdef UMI26_ROOT_SIBLING
@@ -133,6 +135,19 @@ umi26_volume_read_sector(unsigned lba, uint8_t *dst)
 __attribute__((noinline)) void
 umi26_volume_run(unsigned i)
 {
+#ifdef UMI26_LARGE_TREE
+    if (i) {
+        if (i >= UMI26_TREE_ROUNDS || volume.mode != 2 || !root_accepted ||
+            volume.ran != i || volume.checked != i || run.finished || !run.opened || run.error) {
+            fail(22);
+            return;
+        }
+        memset(volume.samples, FILL, sizeof(volume.samples));
+        ++volume.ran;
+        if (!test_paths(vfs_context_kernel())) fail(25);
+        return;
+    }
+#endif
 #ifdef UMI26_ROOT_PROBE
     if (i || volume.ran || run.finished || run.opened) {
 #else
@@ -162,17 +177,24 @@ umi26_volume_check(unsigned i)
     unsigned wanted = volume.mode == 2 ? 0 : volume.mode;
 #endif
 #ifdef UMI26_LARGE_TREE
-    const char *lines[3] = {"file 0000\n", "file 0759\n", "file 1999\n"};
     unsigned length = wanted ? 0 : UMI26_TREE_BYTES;
-    if (i || !volume.ran || volume.checked || volume.status != wanted ||
-        volume.length != 3 * length || run.checks != run.target || !volume_lookup(1, NULL)) {
+    unsigned files = (i + 1) * UMI26_TREE_BATCH;
+    if (i >= UMI26_TREE_ROUNDS || (wanted && i) || volume.ran != i + 1 ||
+        volume.checked != i || volume.status != wanted || volume.length != files * length ||
+        run.checks != (wanted ? run.target : 175 + 2 * files) || !volume_lookup(1, NULL)) {
         fail(23);
         return;
     }
-    for (unsigned f = 0; f < 3; ++f) {
+    for (unsigned f = 0; f < UMI26_TREE_BATCH; ++f) {
+        unsigned number = f * UMI26_TREE_ROUNDS + i;
+        char line[] = "file 0000\n";
+        for (unsigned digit = 0; digit < 4; ++digit) {
+            line[8 - digit] += number % 10;
+            number /= 10;
+        }
         for (unsigned n = 0; n < sizeof(volume.samples[f]); ++n) {
             unsigned off = n - PAD;
-            uint8_t expected = off < length ? lines[f][off % 10] : FILL;
+            uint8_t expected = off < length ? line[off % 10] : FILL;
             if (volume.samples[f][n] != expected) {
                 fail(24);
                 return;
@@ -210,5 +232,5 @@ umi26_volume_check(unsigned i)
         if (off < length) volume.sum += volume.file[n];
     }
 #endif
-    volume.checked = 1;
+    volume.checked = i + 1;
 }

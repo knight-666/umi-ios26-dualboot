@@ -167,7 +167,7 @@ static int tree_read_part(vnode_t vp, unsigned sample, unsigned offset, unsigned
                           unsigned expected, vfs_context_t ctx)
 {
     UIO_STACKBUF(storage, 1);
-    if (sample >= 3 || offset > UMI26_TREE_BYTES || want > UMI26_TREE_BYTES + PAD - offset ||
+    if (sample >= UMI26_TREE_BATCH || offset > UMI26_TREE_BYTES || want > UMI26_TREE_BYTES + PAD - offset ||
         expected > want) return 0;
     uio_t u = uio_createwithbuffer(1, offset, UIO_SYSSPACE, UIO_READ, storage, sizeof(storage));
     uint8_t *dst = volume.samples[sample] + PAD + offset;
@@ -181,17 +181,29 @@ __attribute__((noinline)) int
 umi26_volume_tree_paths(vfs_context_t ctx)
 {
     char absent[] = "/D20", wrong[] = "/D00/DATA/F1999.TXT";
-    char paths[3][24] = {"/D00/DATA/F0000.TXT", "/D07/DATA/F0759.TXT", "/D19/DATA/F1999.TXT"};
     vnode_t node;
-    if (test_path(absent, &node, ctx) != ENOENT || node ||
-        test_path(wrong, &node, ctx) != ENOENT || node) return 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        if (test_path(paths[i], &node, ctx)) return 0;
+    unsigned round = volume.ran - 1;
+    if (round >= UMI26_TREE_ROUNDS) return 0;
+    if (!round && (test_path(absent, &node, ctx) != ENOENT || node ||
+        test_path(wrong, &node, ctx) != ENOENT || node)) return 0;
+    for (unsigned i = 0; i < UMI26_TREE_BATCH; ++i) {
+        unsigned file = round + i * UMI26_TREE_ROUNDS;
+        char path[] = "/D00/DATA/F0000.TXT";
+        path[2] = path[11] = '0' + file / 1000;
+        path[3] = path[12] = '0' + file / 100 % 10;
+        path[13] = '0' + file / 10 % 10;
+        path[14] = '0' + file % 10;
+        if (test_path(path, &node, ctx)) return 0;
         int ok = root_size(root_id(node)) == UMI26_TREE_BYTES &&
             tree_read_part(node, i, 0, 4090, 4090, ctx) &&
             tree_read_part(node, i, 4090, 426, 410, ctx) &&
             tree_read_part(node, i, 4500, 1, 0, ctx);
-        if (vnode_put(node) || !ok) return 0;
+        /* Mark the file for reclaim while both references are still
+         * held. The last I/O release must synchronously clear its slot. */
+        unsigned id = root_id(node), before = root_retired;
+        if (!id || !root_size(id) || vnode_recycle(node)) return 0;
+        vnode_rele(node);
+        if (vnode_put(node) || root_nodes[id] || root_retired != before + 1 || !ok) return 0;
     }
     return 1;
 }
